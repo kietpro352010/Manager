@@ -354,6 +354,16 @@ function describeBotOperationalStage(bot) {
     tone = 'warn';
     headlineVi = 'Đang tạm nghỉ trong khung bảo trì máy chủ';
     hintVi = 'Bot sẽ tự kết nối lại khi qua khung giờ bảo trì.';
+  } else if (rawStatus === 'banned') {
+    stageIndex = 1;
+    tone = 'warn';
+    headlineVi = 'Thông báo từ máy chủ: Tài khoản MC bị khóa (Ban)';
+    hintVi = 'Worker không bị khóa. Hãy đổi tài khoản Minecraft khác (hoặc đợi hết hạn ban) rồi bấm "Chạy" lại bất cứ lúc nào.';
+  } else if (rawStatus === 'ip_limited') {
+    stageIndex = 1;
+    tone = 'warn';
+    headlineVi = 'Thông báo từ máy chủ: Giới hạn IP hoặc trùng IP';
+    hintVi = 'Worker không bị khóa. Bạn có thể đổi Proxy SOCKS5 hoặc đợi ít phút rồi bấm "Chạy" lại.';
   } else {
     stageIndex = 1;
     tone = 'error';
@@ -419,7 +429,7 @@ function invalidateDetailReads() {
 async function requestJson(url, options = {}) {
   const controller = new AbortController();
   const timeoutMs = Number.isFinite(Number(options.timeoutMs))
-    ? Math.max(1000, Math.min(30000, Number(options.timeoutMs)))
+    ? Math.max(1000, Math.min(60000, Number(options.timeoutMs)))
     : 15000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const headers = { ...(options.headers || {}) };
@@ -653,8 +663,11 @@ function humanizeBotErrorForUser(rawText) {
   if (lower.includes('invalid_proxy') || lower.includes('socks')) {
     return 'Lỗi kết nối Proxy.';
   }
-  if (lower.includes('ip_limited')) {
-    return 'Máy chủ đang giới hạn IP vào game.';
+  if (lower.includes('ip_limited') || lower.includes('trùng ip') || lower.includes('too many connections')) {
+    return 'Thông báo: Máy chủ giới hạn / trùng IP (Worker không bị khóa, hãy đổi Proxy hoặc thử lại).';
+  }
+  if (lower.includes('banned') || lower.includes('ban vĩnh viễn') || lower.includes('permanently banned') || lower.includes('temporarily banned')) {
+    return 'Thông báo: Tài khoản Minecraft bị máy chủ ban (Worker không bị khóa, hãy đổi tài khoản khác).';
   }
   if (lower.includes('reconnect is paused until 05:30') || lower.includes('scheduled stop 04:30')) {
     return 'Đang tạm nghỉ bảo trì định kỳ (04:30 - 05:30).';

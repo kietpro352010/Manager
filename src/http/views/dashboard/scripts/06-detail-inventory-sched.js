@@ -1195,3 +1195,146 @@ async function saveTrialDaysSetting() {
   }
 }
 
+let _resetWorkerModalTargetId = null;
+
+function openResetWorkerModal(botId = null) {
+  if (!currentUser || currentUser.role !== 'admin') {
+    showToast('Chỉ Quản trị viên (ADMIN) mới có quyền reset Worker.', 'warning');
+    return;
+  }
+  const targetId = String(botId || selectedBotId || '');
+  if (!targetId) return;
+  _resetWorkerModalTargetId = targetId;
+  const targetBot = (detailBot && String(detailBot.workerId || detailBot.id || '') === targetId)
+    ? detailBot
+    : bots.find((b) => String(b.workerId || b.id) === targetId);
+  const numId = targetBot?.botNumber || targetId;
+  const ownerNote = targetBot?.assignedUsername
+    ? ('Khách đang gán: ' + targetBot.assignedUsername + '.')
+    : 'Bot hiện chưa gán cho khách nào.';
+  const descEl = document.getElementById('resetWorkerTargetDesc');
+  if (descEl) {
+    descEl.textContent = 'Chọn phạm vi đặt lại cho Bot #' + numId + ' (' + ownerNote + ')';
+  }
+  const dataRadio = document.getElementById('resetWorkerModeData');
+  if (dataRadio) dataRadio.checked = true;
+  const modal = document.getElementById('resetWorkerModal');
+  if (modal) {
+    if (typeof openAccessibleModal === 'function') openAccessibleModal(modal);
+    else modal.classList.remove('hidden');
+  }
+}
+
+function closeResetWorkerModal() {
+  _resetWorkerModalTargetId = null;
+  const modal = document.getElementById('resetWorkerModal');
+  if (modal) {
+    if (typeof closeAccessibleModal === 'function') closeAccessibleModal(modal);
+    else modal.classList.add('hidden');
+  }
+}
+
+async function confirmResetWorkerModal() {
+  const targetId = _resetWorkerModalTargetId || selectedBotId;
+  if (!targetId) return;
+  const allRadio = document.getElementById('resetWorkerModeAll');
+  const mode = allRadio && allRadio.checked ? 'all' : 'data';
+  const btn = document.getElementById('resetWorkerConfirmBtn');
+  if (btn) btn.disabled = true;
+  try {
+    closeResetWorkerModal();
+    if (typeof executeResetWorkerById === 'function') {
+      await executeResetWorkerById(targetId, mode);
+    } else if (typeof resetCustomerBot === 'function') {
+      await resetCustomerBot(mode);
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function openResetAllWorkersModal() {
+  if (!currentUser || currentUser.role !== 'admin') {
+    showToast('Chỉ Quản trị viên (ADMIN) mới có quyền Reset tất cả Worker.', 'warning');
+    return;
+  }
+  const dataRadio = document.getElementById('resetAllWorkersModeData');
+  if (dataRadio) dataRadio.checked = true;
+  const modal = document.getElementById('resetAllWorkersModal');
+  if (modal) {
+    if (typeof openAccessibleModal === 'function') openAccessibleModal(modal);
+    else modal.classList.remove('hidden');
+  }
+}
+
+function closeResetAllWorkersModal() {
+  const modal = document.getElementById('resetAllWorkersModal');
+  if (modal) {
+    if (typeof closeAccessibleModal === 'function') closeAccessibleModal(modal);
+    else modal.classList.add('hidden');
+  }
+}
+
+async function confirmResetAllWorkersModal() {
+  const allRadio = document.getElementById('resetAllWorkersModeAll');
+  const removeAssignments = Boolean(allRadio && allRadio.checked);
+  const mode = removeAssignments ? 'all' : 'data';
+  const btn = document.getElementById('resetAllWorkersConfirmBtn');
+  const triggerBtn = document.getElementById('btnResetAllWorkers');
+  if (btn) btn.disabled = true;
+  if (triggerBtn) triggerBtn.disabled = true;
+  if (typeof setFleetActionFeedback === 'function') {
+    setFleetActionFeedback({
+      busy: true,
+      tone: 'info',
+      title: removeAssignments ? 'Đang Reset All mọi Worker & gỡ gán khách...' : 'Đang reset dữ liệu mọi Worker...',
+      detail: 'Đang dừng và dọn sạch cấu hình, log trên toàn bộ hệ thống.'
+    });
+  }
+  try {
+    closeResetAllWorkersModal();
+    const res = await requestJson('/api/manager/all/reset', {
+      method: 'POST',
+      timeoutMs: 60000,
+      body: { mode, removeAssignments }
+    });
+    const data = res.data || {};
+    if (!res.ok) throw new Error(data.error || 'Không thể reset tất cả Worker.');
+    if (typeof setFleetActionFeedback === 'function') {
+      setFleetActionFeedback({
+        busy: false,
+        tone: 'success',
+        title: data.message || 'Đã hoàn tất Reset tất cả Worker.',
+        detail: removeAssignments ? 'Đã xóa toàn bộ dữ liệu Worker và gỡ gán bot khỏi khách.' : 'Đã xóa dữ liệu Worker và giữ nguyên danh sách gán bot.'
+      });
+    }
+    showToast(data.message || 'Đã Reset tất cả Worker thành công!', 'success');
+    lastHomeSig = '';
+    await Promise.allSettled([
+      typeof refreshHome === 'function' ? refreshHome() : Promise.resolve(),
+      typeof refreshUserManagementPage === 'function' ? refreshUserManagementPage() : Promise.resolve()
+    ]);
+  } catch (err) {
+    if (typeof setFleetActionFeedback === 'function') {
+      setFleetActionFeedback({
+        busy: false,
+        tone: 'error',
+        title: 'Lỗi khi Reset tất cả Worker',
+        detail: err?.message || 'Thao tác thất bại.'
+      });
+    }
+    showToast(err?.message || 'Lỗi khi Reset tất cả Worker', 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+    if (triggerBtn) triggerBtn.disabled = false;
+  }
+}
+
+window.openResetWorkerModal = openResetWorkerModal;
+window.closeResetWorkerModal = closeResetWorkerModal;
+window.confirmResetWorkerModal = confirmResetWorkerModal;
+window.openResetAllWorkersModal = openResetAllWorkersModal;
+window.closeResetAllWorkersModal = closeResetAllWorkersModal;
+window.confirmResetAllWorkersModal = confirmResetAllWorkersModal;
+
+

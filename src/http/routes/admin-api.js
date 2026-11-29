@@ -161,6 +161,7 @@ function createAdminApi({
   managerRuntimeSettings = null,
   registry,
   broker,
+  commandStore = null,
   fleetOperations,
   adminNotifier,
   discordClient = null,
@@ -1356,30 +1357,72 @@ function createAdminApi({
       const worker = await resolveWorker(req.params.id);
       if (!worker) return res.status(404).json({ ok: false, error: 'Không tìm thấy bot.' });
 
+      const rawMode = String(req.body?.mode || '').trim().toLowerCase();
+      let removeAssignment = true;
+      if (rawMode === 'data' || rawMode === 'reset_data') {
+        removeAssignment = false;
+      } else if (rawMode === 'all' || rawMode === 'reset_all') {
+        removeAssignment = true;
+      } else if (typeof req.body?.removeAssignment === 'boolean') {
+        removeAssignment = req.body.removeAssignment;
+      } else if (typeof req.body?.unassignCustomer === 'boolean') {
+        removeAssignment = req.body.unassignCustomer;
+      }
+      const effectiveMode = removeAssignment ? 'all' : 'data';
+
+      const priorAssignment = removeAssignment
+        ? await store?.assignedUser?.(worker.workerId).catch(() => null)
+        : null;
+
       // Guarantee physical in-memory Minecraft session disconnects
       if (broker && typeof broker.dispatch === 'function') {
         try {
-          await broker.dispatch(worker.workerId, 'stop', { reason: 'reset-customer' });
+          await broker.dispatch(worker.workerId, 'stop', {
+            reason: removeAssignment ? 'reset-customer' : 'reset-data'
+          });
         } catch (dispatchErr) {
           logger?.warn?.('DISPATCH_STOP_FAILED_ON_RESET_CUSTOMER', {
             workerId: worker.workerId,
+            mode: effectiveMode,
             error: dispatchErr.message
           });
         }
       }
 
       await registry.resetData(worker.workerId);
-      await store?.removeWorkerAssignments?.(worker.workerId);
+      try {
+        await commandStore?.clearWorker?.(worker.workerId);
+      } catch (_) {}
+
+      if (removeAssignment) {
+        await store?.removeWorkerAssignments?.(worker.workerId);
+        if (priorAssignment?.userId) {
+          store?.invalidateUserCache?.(priorAssignment.userId);
+        }
+        resetSessionAuthCache?.();
+      }
+
       await store.addAudit({
-        action: 'ADMIN_RESET_BOT_CUSTOMER',
+        action: removeAssignment ? 'ADMIN_RESET_BOT_CUSTOMER' : 'ADMIN_RESET_BOT_DATA',
         targetId: worker.workerId,
         actorId: req.managerAuthSession.username,
         actorRole: 'admin',
         actorIp: resolveClientIp(req) || '127.0.0.1',
-        details: { reason: 'admin_manually_reset_customer_bot' }
+        details: {
+          mode: effectiveMode,
+          removeAssignment,
+          reason: removeAssignment ? 'admin_manually_reset_customer_bot' : 'admin_reset_worker_data_keep_customer'
+        }
       });
 
-      return res.json({ ok: true, message: `Đã đặt lại dữ liệu Bot #${worker.botNumber || worker.workerId} về mặc định.` });
+      return res.json({
+        ok: true,
+        mode: effectiveMode,
+        removeAssignment,
+        message: removeAssignment
+          ? `Đã đặt lại dữ liệu Bot #${worker.botNumber || worker.workerId} về mặc định (Reset All — đã xóa & gỡ bot khỏi khách).`
+          : `Đã đặt lại dữ liệu Bot #${worker.botNumber || worker.workerId} (chế độ giữ nguyên bot gán khách).`
+      });
     } catch (error) {
       return res.status(500).json({ ok: false, error: error.message });
     }
@@ -2142,9 +2185,99 @@ function createAdminApi({
     }
   });
 
+  router.post('/all/reset', async (req, res) => {
+    try {
+      const rawMode = String(req.body?.mode || '').trim().toLowerCase();
+      let removeAssignments = false;
+      if (rawMode === 'all' || rawMode === 'reset_all') {
+        removeAssignments = true;
+      } else if (rawMode === 'data' || rawMode === 'reset_data') {
+        removeAssignments = false;
+      } else if (typeof req.body?.removeAssignments === 'boolean') {
+        removeAssignments = req.body.removeAssignments;
+      } else if (typeof req.body?.unassignCustomers === 'boolean') {
+        removeAssignments = req.body.unassignCustomers;
+      }
+      const effectiveMode = removeAssignments ? 'all' : 'data';
+
+      let result;
+      if (fleetOperations && typeof fleetOperations.resetAll === 'function') {
+        result = await fleetOperations.resetAll({ removeAssignments, store, commandStore });
+      } else {
+        const workers = (await registry.list()).filter((w) => w.enabled !== false);
+        const results = [];
+        for (const w of workers) {
+          if (broker && typeof broker.dispatch === 'function') {
+            await broker.dispatch(w.workerId, 'stop', { reason: removeAssignments ? 'reset-customer' : 'reset-data' }).catch(() => null);
+          }
+          try {
+            await registry.resetData(w.workerId);
+            await commandStore?.clearWorker?.(w.workerId)?.catch?.(() => null);
+            results.push({ workerId: w.workerId, ok: true });
+          } catch (err) {
+            results.push({ workerId: w.workerId, ok: false, error: err?.message || String(err) });
+          }
+        }
+        if (removeAssignments && store) {
+          if (typeof store.removeAllWorkerAssignments === 'function') {
+            await store.removeAllWorkerAssignments();
+          } else if (typeof store.removeWorkerAssignments === 'function') {
+            for (const w of workers) await store.removeWorkerAssignments(w.workerId);
+          }
+        }
+        const okCount = results.filter((r) => r.ok).length;
+        result = {
+          total: workers.length,
+          okCount,
+          failedCount: results.length - okCount,
+          removeAssignments,
+          assignmentsCleared: removeAssignments,
+          results
+        };
+      }
+
+      if (removeAssignments) {
+        store?.invalidateCache?.();
+        resetSessionAuthCache?.();
+      }
+      if (typeof broadcastSystemSseEvent === 'function') {
+        broadcastSystemSseEvent('bots_reset_all', { mode: effectiveMode, removeAssignments, ts: Date.now() });
+      }
+
+      await store?.addAudit?.({
+        action: 'ADMIN_RESET_ALL_BOTS',
+        targetId: 'all',
+        actorId: req.managerAuthSession.username,
+        actorRole: 'admin',
+        actorIp: resolveClientIp(req) || '127.0.0.1',
+        details: {
+          mode: effectiveMode,
+          removeAssignments,
+          total: result.total,
+          okCount: result.okCount,
+          failedCount: result.failedCount
+        }
+      }).catch(() => null);
+
+      const okCount = Number(result.okCount ?? (Array.isArray(result.results) ? result.results.filter((x) => x.ok).length : 0));
+      const total = Number(result.total ?? 0);
+      return res.json({
+        ok: true,
+        mode: effectiveMode,
+        removeAssignments,
+        result,
+        message: removeAssignments
+          ? `Đã Reset All ${okCount}/${total} Worker và xóa toàn bộ dữ liệu gán bot của khách.`
+          : `Đã reset dữ liệu ${okCount}/${total} Worker (giữ nguyên bot đã gán cho khách).`
+      });
+    } catch (error) {
+      return res.status(500).json({ ok: false, error: error.message });
+    }
+  });
+
   router.post('/all/:action', async (req, res, next) => {
     const { action } = req.params;
-    if (action === 'settings') return next();
+    if (action === 'settings' || action === 'reset') return next();
     try {
       if (action === 'start') {
         const result = await fleetOperations.startAll({ respectManuallyStopped: false });

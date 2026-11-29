@@ -45,6 +45,7 @@ const { EntitlementService } = require('./services/entitlement-service');
 const { Link4mService } = require('./services/link4m-service');
 const { ManagerRuntimeSettings } = require('./services/manager-runtime-settings');
 const WispbyteKeepAliveManager = require('./services/wispbyte-keepalive');
+const { WispbyteWorkerMonitor } = require('./services/wispbyte-worker-monitor');
 const { AdminNotifier } = require('./services/admin-notifier');
 const { StatusMonitorService } = require('./discord/status-monitor');
 const { BxhMonitorService } = require('./discord/bxh-monitor');
@@ -217,7 +218,7 @@ async function main() {
   }
 
   const broker = new CommandBroker({ registry, commandStore, managerRuntimeSettings, config: runtimeConfig, logger });
-  const fleetOperations = new FleetOperations({ registry, broker, renderApi, logger });
+  const fleetOperations = new FleetOperations({ registry, broker, renderApi, store: accessStore, commandStore, logger });
   const entitlementService = new EntitlementService({
     store: accessStore,
     registry,
@@ -325,6 +326,16 @@ async function main() {
   services.statusMonitor = statusMonitor;
   const bxhMonitor = new BxhMonitorService({ services, intervalMs: 15 * 60 * 1000 });
   services.bxhMonitor = bxhMonitor;
+  const wispbyteWorkerMonitor = new WispbyteWorkerMonitor({
+    registry,
+    store: accessStore,
+    adminNotifier,
+    logger,
+    intervalMs: Number(process.env.WISPBYTE_HEALTH_CHECK_INTERVAL_MS) || 60000,
+    startupGraceMs: Number(process.env.WISPBYTE_MONITOR_STARTUP_GRACE_MS ?? 120000),
+    shouldSkipCheck: () => isDiscordStandbyInstance()
+  });
+  services.wispbyteWorkerMonitor = wispbyteWorkerMonitor;
 
   // 6. HTTP Application & Server
   const app = createApp({
@@ -357,8 +368,9 @@ async function main() {
     publicUrlConfigured: Boolean(integrationSettings.publicBaseUrl)
   });
 
-  // Start Wispbyte keepalive independently of Discord gateway so web-only / Discord outages still keep panels alive
+  // Start Wispbyte keepalive and worker health monitor independently of Discord gateway so web-only / Discord outages still monitor Wispbyte
   wispbyteKeepAlive.start({ discordClient: client, adminRoleId: accessControl.adminRoleId });
+  wispbyteWorkerMonitor.start();
 
   // 7. Discord Gateway & Slash Commands (Single-active Supabase leader election)
   const discordLeaderOwnerId = `mgr_${process.pid}_${crypto.randomUUID().slice(0, 8)}`;
@@ -620,6 +632,7 @@ async function main() {
       broker.stopOutboxProcessor();
       managerRuntimeSettings.stopHeartbeat?.();
       wispbyteKeepAlive.stop();
+      wispbyteWorkerMonitor.stop();
       statusMonitor.stop();
       bxhMonitor.stop();
       discordPointsService.stop();

@@ -118,7 +118,7 @@ function createWorkerApi({ registry, broker, workerStore, managerRuntimeSettings
         }
 
         // Check alerts (resolve human-friendly bot label once per batch and pass exact parameter order)
-        if (adminNotifier && ['bot_death', 'low_totem', 'afk_kicked', 'afk_recovered', 'reconnect_exhausted'].includes(event.type)) {
+        if (adminNotifier && ['bot_death', 'low_totem', 'afk_kicked', 'afk_recovered', 'reconnect_exhausted', 'banned', 'ip_limited'].includes(event.type)) {
           try {
             if (workerMeta === undefined) {
               workerMeta = await registry.find(req.workerId).catch(() => null);

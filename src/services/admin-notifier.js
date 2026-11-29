@@ -111,7 +111,10 @@ function humanizeUserBotReason(rawReason = '') {
     return 'lỗi kết nối Proxy';
   }
   if (/ip_limited/.test(lower)) {
-    return 'giới hạn IP vào server';
+    return 'giới hạn IP hoặc trùng IP vào server';
+  }
+  if (/banned|ban vinh vien|bi ban|tai khoan.*bi cam/.test(lower)) {
+    return 'tài khoản Minecraft bị máy chủ ban/khóa';
   }
   if (/auth_failed|sai mật khẩu|wrong password/.test(lower)) {
     return 'chưa đăng nhập được tài khoản trong game';
@@ -994,7 +997,7 @@ class AdminNotifier {
   async notifyBotLifecycleEvent({ workerId, workerMeta = null, event = {}, registry = null, store = null, skipAdminAlert = false } = {}) {
     const id = String(workerId || '').trim().toLowerCase();
     const eventType = String(event?.type || '').trim().toLowerCase();
-    if (!id || !['afk_kicked', 'bot_death', 'afk_recovered', 'reconnect_exhausted'].includes(eventType)) {
+    if (!id || !['afk_kicked', 'bot_death', 'afk_recovered', 'reconnect_exhausted', 'banned', 'ip_limited'].includes(eventType)) {
       return { ok: false, skipped: true };
     }
 
@@ -1028,7 +1031,7 @@ class AdminNotifier {
     // Read user notification toggles on this bot (all default to true)
     const userNotifyEnabled = settings.userNotifyEnabled !== false;
     let eventToggleAllowed = true;
-    if (eventType === 'afk_kicked' || eventType === 'bot_death') {
+    if (eventType === 'afk_kicked' || eventType === 'bot_death' || eventType === 'banned' || eventType === 'ip_limited') {
       eventToggleAllowed = settings.notifyOnAfkKick !== false;
     } else if (eventType === 'afk_recovered') {
       eventToggleAllowed = settings.notifyOnAfkRecover !== false;
@@ -1127,6 +1130,18 @@ class AdminNotifier {
       adminDescription = `Bot **${botLabel}** (#${botNumber}) đã thử kết nối lại **${attempts || 'nhiều'} lần** không thành công nên đã tự dừng.\n• **Lý do cuối:** \`${reasonText}\``;
       color = 0xef4444;
       level = 'error';
+    } else if (eventType === 'banned') {
+      title = `🚫 ${botLabel}: Thông báo tài khoản MC bị Ban`;
+      userDescription = `Máy chủ Minecraft thông báo tài khoản đang gắn trên **${botLabel}** vừa bị khóa/ban (${shortReason}).\nWorker **KHÔNG bị khóa** — bạn có thể đổi tài khoản MC khác rồi bấm **Chạy** lại ngay trên Web.`;
+      adminDescription = `Máy chủ KingMC báo tài khoản trên **${botLabel}** (#${botNumber}) bị ban/khóa (chỉ thông báo, Worker vẫn mở để đổi nick và chạy lại).\n• **Chi tiết:** \`${reasonText}\``;
+      color = 0xef4444;
+      level = 'warn';
+    } else if (eventType === 'ip_limited') {
+      title = `🌐 ${botLabel}: Thông báo giới hạn / trùng IP`;
+      userDescription = `Máy chủ Minecraft báo giới hạn IP hoặc trùng IP trên **${botLabel}** (${shortReason}).\nWorker **KHÔNG bị khóa** — bạn có thể đổi Proxy SOCKS5 hoặc thử bấm **Chạy** lại sau ít phút.`;
+      adminDescription = `Máy chủ KingMC báo giới hạn/trùng IP trên **${botLabel}** (#${botNumber}) (chỉ thông báo, Worker vẫn mở để đổi proxy và chạy lại).\n• **Chi tiết:** \`${reasonText}\``;
+      color = 0xf59e0b;
+      level = 'warn';
     }
 
     const dmFields = mcUsername

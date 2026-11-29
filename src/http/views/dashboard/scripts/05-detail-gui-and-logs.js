@@ -12,7 +12,7 @@ function recordAndRenderSessionTrail(bot) {
   const stLabelMap = {
     afk: 'Đang treo AFK', online: 'Đang trong game', entering: 'Đang vào cụm', authenticating: 'Đang đăng nhập',
     connecting: 'Đang kết nối', waking: 'Đang đánh thức', stopped: 'Đã dừng', offline: 'Ngoại tuyến',
-    error: 'Mất kết nối', kicked: 'Vừa bị kick', maintenance: 'Bảo trì'
+    error: 'Mất kết nối', kicked: 'Vừa bị kick', maintenance: 'Bảo trì', banned: 'Bị ban (Thông báo)', ip_limited: 'Giới hạn IP (Thông báo)'
   };
   const stText = stLabelMap[stRaw] || stRaw;
   const sig = stText + '|' + locText + '|' + posText;
@@ -584,19 +584,32 @@ async function quickAddUserDays(username, days) {
   }
 }
 
-async function resetCustomerBot() {
+async function resetCustomerBot(mode = null) {
   if (!selectedBotId) return;
-  if (!confirm('⚠️ BẠN CÓ CHẮC CHẮN MUỐN RESET BÀN GIAO BOT?\n\nThao tác này sẽ:\n1. Dừng bot ngay lập tức\n2. Xóa sạch tài khoản Minecraft cũ trên bot\n3. Xóa toàn bộ lịch sử Chat và Event Log\n4. Tắt toàn bộ lịch hẹn giờ và auto-chat\n\nSẵn sàng 100% để giao cho khách thuê mới!')) return;
+  if (!mode) {
+    openResetWorkerModal();
+    return;
+  }
+  const cleanMode = mode === 'data' ? 'data' : 'all';
+  const confirmMsg = cleanMode === 'data'
+    ? 'Xác nhận RESET DỮ LIỆU Worker này? Dữ liệu tài khoản MC, proxy, lịch và log sẽ bị xóa nhưng vẫn GIỮ NGUYÊN bot gán cho khách.'
+    : 'Xác nhận RESET ALL Worker này? Dữ liệu tài khoản MC, proxy, lịch, log sẽ bị xóa SẠCH và bot sẽ bị GỠ KHỎI KHÁCH hiện tại.';
+  if (typeof confirm === 'function' && !confirm(confirmMsg)) return;
+  return executeResetWorkerById(selectedBotId, cleanMode);
+}
+
+async function executeResetWorkerById(targetBotId, cleanMode) {
+  if (!targetBotId) return;
+  const isAll = cleanMode === 'all';
   try {
     invalidateDetailReads();
-    const res = await requestJson('/api/manager/bot/' + selectedBotId + '/reset-customer', { method: 'POST' });
+    const res = await requestJson('/api/manager/bot/' + encodeURIComponent(targetBotId) + '/reset-customer', {
+      method: 'POST',
+      body: { mode: cleanMode, removeAssignment: isAll }
+    });
     if (!res.ok) throw new Error((res.data?.warning ? res.data.warning + ' ' : '') + (res.data?.error || 'Lỗi reset bot'));
-    if (res.data?.partial === true) {
-      showToast('⚠️ Bot đã reset một phần: ' + (res.data?.warning || res.data?.message || 'Chưa thu hồi/xóa đủ dữ liệu Cloud. Kiểm tra log và thử lại.'));
-    } else {
-      showToast(res.data?.message || 'Đã reset bàn giao bot thành công!');
-    }
-    if (detailBot) {
+    showToast(res.data?.message || (isAll ? 'Đã Reset All và gỡ bot khỏi khách.' : 'Đã reset dữ liệu Worker thành công.'), 'success');
+    if (detailBot && String(detailBot.workerId || detailBot.id || selectedBotId) === String(targetBotId)) {
       detailBot.username = '';
       detailBot.status = 'offline';
       detailBot.manuallyStopped = true;
@@ -608,15 +621,17 @@ async function resetCustomerBot() {
     detailStatusHtml();
     renderDetailAutoChatSchedules([]);
     renderDetailBotSchedules([]);
-    const botIdx = bots.findIndex(b => String(b.workerId||b.id) === String(selectedBotId));
+    const botIdx = bots.findIndex(b => String(b.workerId || b.id) === String(targetBotId));
     if (botIdx !== -1) {
       bots[botIdx].username = '';
       bots[botIdx].status = 'offline';
       bots[botIdx].manuallyStopped = true;
+      if (isAll) bots[botIdx].assignedUsername = null;
     }
     await refreshDetail(true);
+    if (typeof refreshHome === 'function') await refreshHome();
   } catch(e) {
-    showToast(e.message || 'Lỗi reset bàn giao');
+    showToast(e.message || 'Lỗi reset Worker', 'error');
   }
 }
 

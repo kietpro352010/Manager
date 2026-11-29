@@ -1152,6 +1152,77 @@ class SupabaseDashboardStore {
     }
   }
 
+  async removeAllWorkerAssignments() {
+    this.invalidateCache();
+
+    // 1. Delete all rows from manager_assignments
+    try {
+      const delQuery = this.client.from(ASSIGNMENTS).delete();
+      const assignRes = typeof delQuery.neq === 'function'
+        ? await delQuery.neq('worker_id', '')
+        : await (async () => {
+            const { data } = await this.client.from(ASSIGNMENTS).select('worker_id');
+            const ids = Array.isArray(data) ? data.map((r) => r.worker_id).filter(Boolean) : [];
+            if (!ids.length) return { error: null };
+            if (typeof delQuery.in === 'function') return delQuery.in('worker_id', ids);
+            for (const wid of ids) {
+              await this.client.from(ASSIGNMENTS).delete().eq('worker_id', wid);
+            }
+            return { error: null };
+          })();
+      if (assignRes?.error && !isMissingSchemaError(assignRes.error) && String(assignRes.error?.code || '') !== '42501') {
+        throw assignRes.error instanceof Error ? assignRes.error : new Error(assignRes.error.message || 'Lỗi khi xóa toàn bộ phân bổ bot.');
+      }
+    } catch (err) {
+      if (!isMissingSchemaError(err) && String(err?.code || '') !== '42501') {
+        throw err instanceof Error ? err : new Error(err.message || 'Lỗi khi xóa toàn bộ phân bổ bot.');
+      }
+    }
+
+    // 2. Clear assigned_bot_ids on all manager_users that have any bot assigned
+    try {
+      const allUsers = [];
+      const PAGE_SIZE = 1000;
+      let offset = 0;
+      while (true) {
+        const query = this.client.from(USERS).select('id, username, assigned_bot_ids');
+        const { data: page, error: allErr } = typeof query?.range === 'function'
+          ? await query.range(offset, offset + PAGE_SIZE - 1)
+          : await query;
+        if (allErr) {
+          if (!isMissingSchemaError(allErr) && String(allErr?.code || '') !== '42501') {
+            throw allErr;
+          }
+          break;
+        }
+        if (!Array.isArray(page) || page.length === 0) break;
+        allUsers.push(...page);
+        if (typeof query?.range !== 'function' || page.length < PAGE_SIZE) break;
+        offset += PAGE_SIZE;
+      }
+
+      const nowIso = new Date().toISOString();
+      for (const u of allUsers) {
+        const rawIds = Array.isArray(u.assigned_bot_ids)
+          ? u.assigned_bot_ids
+          : (typeof u.assigned_bot_ids === 'string' ? (() => { try { const a = JSON.parse(u.assigned_bot_ids || '[]'); return Array.isArray(a) ? a : []; } catch (_) { return []; } })() : []);
+        if (rawIds.length > 0) {
+          const updateRes = await this.client
+            .from(USERS)
+            .update({ assigned_bot_ids: [], updated_at: nowIso })
+            .eq('id', u.id);
+          if (updateRes?.error && !isMissingSchemaError(updateRes.error)) {
+            throw updateRes.error instanceof Error ? updateRes.error : new Error(updateRes.error.message || 'Lỗi cập nhật assigned_bot_ids.');
+          }
+        }
+      }
+    } catch (err) {
+      if (!isMissingSchemaError(err)) {
+        throw err instanceof Error ? err : new Error(err.message || 'Lỗi khi dọn danh sách bot của người dùng.');
+      }
+    }
+  }
+
   // --------------------------------------------------------------------------
   // USER SNAPSHOT & ADVANCED USER MANAGEMENT
   // --------------------------------------------------------------------------

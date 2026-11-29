@@ -3,10 +3,12 @@
 const BOT_MAX_PARALLEL_REQUESTS = 8;
 
 class FleetOperations {
-  constructor({ registry, broker, renderApi, logger }) {
+  constructor({ registry, broker, renderApi, store = null, commandStore = null, logger }) {
     this.registry = registry;
     this.broker = broker;
     this.renderApi = renderApi;
+    this.store = store || null;
+    this.commandStore = commandStore || null;
     this.logger = logger;
     this.running = false;
   }
@@ -69,12 +71,74 @@ class FleetOperations {
 
   async reconnectErrors() {
     return this.runExclusive(async () => {
-      const workers = (await this.registry.list()).filter(
-        (worker) => worker.enabled && worker.reachable && worker.status?.state === 'error' && !worker.status?.restriction
-      );
+      const workers = (await this.registry.list()).filter((worker) => {
+        if (!worker.enabled || !worker.reachable) return false;
+        const st = String(worker.status?.state || '').toLowerCase();
+        if (['error', 'kicked', 'banned', 'ip_limited'].includes(st)) return true;
+        return st === 'offline' && !worker.status?.manuallyStopped;
+      });
 
       const results = await this.runInParallel(workers, (worker) => this._dispatchWorkerAction(worker, 'restart', 'fleet_reconnect_error_failed'));
       return { total: workers.length, results };
+    });
+  }
+
+  async resetAll({ removeAssignments = false, store = null, commandStore = null } = {}) {
+    return this.runExclusive(async () => {
+      const targetStore = store || this.store;
+      const targetCommandStore = commandStore || this.commandStore;
+      const workers = (await this.registry.list()).filter((w) => w.enabled !== false);
+      const stopReason = removeAssignments ? 'reset-customer' : 'reset-data';
+
+      const results = await this.runInParallel(workers, async (worker) => {
+        if (this.broker && typeof this.broker.dispatch === 'function') {
+          let stopTimer = null;
+          try {
+            await Promise.race([
+              this.broker.dispatch(worker.workerId, 'stop', { reason: stopReason }).catch(() => null),
+              new Promise((resolve) => {
+                stopTimer = setTimeout(resolve, 4000);
+                stopTimer.unref?.();
+              })
+            ]);
+          } finally {
+            if (stopTimer) clearTimeout(stopTimer);
+          }
+        }
+        try {
+          await this.registry.resetData(worker.workerId);
+          try {
+            await targetCommandStore?.clearWorker?.(worker.workerId);
+          } catch (_) {}
+          return { workerId: worker.workerId, ok: true };
+        } catch (err) {
+          this.logger?.warn?.('fleet_reset_worker_failed', { workerId: worker.workerId, error: err?.message || String(err) });
+          return { workerId: worker.workerId, ok: false, error: err?.message || String(err) };
+        }
+      }, 5);
+
+      let assignmentsCleared = false;
+      if (removeAssignments && targetStore) {
+        if (typeof targetStore.removeAllWorkerAssignments === 'function') {
+          await targetStore.removeAllWorkerAssignments();
+          assignmentsCleared = true;
+        } else if (typeof targetStore.removeWorkerAssignments === 'function') {
+          for (const worker of workers) {
+            await targetStore.removeWorkerAssignments(worker.workerId);
+          }
+          assignmentsCleared = true;
+        }
+      }
+
+      const okCount = results.filter((r) => r.ok).length;
+      return {
+        total: workers.length,
+        okCount,
+        failedCount: results.length - okCount,
+        removeAssignments: Boolean(removeAssignments),
+        assignmentsCleared,
+        results
+      };
     });
   }
 

@@ -172,6 +172,7 @@
         <button type="button" id="allRestartButton" class="small" onclick="runAllAction('restart')">↻ Chạy lại tất cả</button>
         <button type="button" id="allReconnectButton" class="small warning-btn" onclick="reconnectOfflineBots()" title="Chỉ kết nối lại các bot đang Offline hoặc Kicked">Reconnect lỗi</button>
         <button type="button" id="btnCleanDeadBots" class="small danger-btn admin-only" onclick="cleanDeadBots()" title="Tự động phát hiện và dọn dẹp các bot chết (404/Unreachable)">Dọn bot chết</button>
+        <button type="button" id="btnResetAllWorkers" class="small danger-btn admin-only" onclick="openResetAllWorkersModal()" title="Đặt lại toàn bộ Worker trên hệ thống">Reset All Worker</button>
       </div>
       <div class="fleet-toolbar-tools">
         <button type="button" id="soundAlertBtn" class="small sound-btn" aria-pressed="false" onclick="toggleSoundAlert()">Cảnh báo âm: TẮT</button>
@@ -284,7 +285,7 @@
           <button type="button" id="detailStartButton" class="primary" onclick="detailAction('start')">▶ Chạy</button>
           <button type="button" id="detailStopButton" class="danger" onclick="detailAction('stop')">■ Dừng</button>
           <button type="button" id="detailRestartButton" class="small" onclick="detailAction('restart')">↻ Chạy lại</button>
-          <button type="button" id="detailResetCustomerBtn" class="danger admin-only" onclick="resetCustomerBot()" style="margin-left:auto;" title="Dừng bot, xóa trắng tài khoản và lịch sử để bàn giao khách mới">Reset bàn giao khách mới</button>
+          <button type="button" id="detailResetCustomerBtn" class="danger admin-only" onclick="openResetWorkerModal()" style="margin-left:auto;" title="Chọn Reset dữ liệu (giữ khách) hoặc Reset All (gỡ khỏi khách)">Reset Worker</button>
         </div>
         <div class="note" style="margin-top:12px;">
           <div style="font-weight:600;margin-bottom:4px;color:var(--text-secondary);">Cơ chế bảo vệ &amp; Lịch sử vị trí phiên xem</div>

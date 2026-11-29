@@ -257,7 +257,7 @@ function validateWorkerStatus(rawStatus, source = 'worker') {
     proxyEnabled: asBoolean(status.proxyEnabled, false),
     lastError: String(status.lastError || '').slice(0, 240),
     lastKickReason: String(status.lastKickReason || '').slice(0, 240),
-    restriction: String(status.restriction || '').slice(0, 40) || null,
+    restriction: null,
     maintenanceWindow: asBoolean(status.maintenanceWindow, false),
     maintenanceTimeZone: String(status.maintenanceTimeZone || '').slice(0, 40),
     maintenanceStart: String(status.maintenanceStart || '').slice(0, 5),
@@ -1254,6 +1254,72 @@ class WorkerRegistry {
     });
   }
 
+  async markWorkerUnavailable(workerId, { reason = 'Container Wispbyte mất kết nối hoặc đã dừng (Unavailable).' } = {}) {
+    const id = String(workerId || '').trim().toLowerCase();
+    const requestSeq = (this.summaryRequestSeq.get(id) || 0) + 1;
+    this.summaryRequestSeq.set(id, requestSeq);
+
+    return this.statusLock.run(id, async () => {
+      const existing = await this.find(id, { bypassCache: true });
+      if (!existing || existing.enabled === false) {
+        this.secretCache.delete(id);
+        return null;
+      }
+
+      const lastApplied = this.summaryLastAppliedSeq.get(id) || 0;
+      if (requestSeq <= lastApplied) {
+        return this.publicView(existing);
+      }
+
+      const baseStatus = existing.status && typeof existing.status === 'object' ? existing.status : {};
+      const manuallyStopped = Boolean(baseStatus.manuallyStopped);
+      const nextState = manuallyStopped ? 'stopped' : 'offline';
+      const nextLastError = manuallyStopped
+        ? (baseStatus.lastError || '')
+        : String(reason || 'Container Wispbyte mất kết nối hoặc đã dừng (Unavailable).').slice(0, 240);
+      const nextInvRev = (Number(baseStatus.inventory?.revision) || 0) + 1;
+      const safeStatus = validateWorkerStatus({
+        state: nextState,
+        online: false,
+        username: baseStatus.username || '',
+        serverHost: baseStatus.serverHost || null,
+        server: baseStatus.server || baseStatus.serverHost || null,
+        transport: baseStatus.transport || '',
+        proxyEnabled: Boolean(baseStatus.proxyEnabled),
+        restriction: null,
+        lastError: nextLastError,
+        lastKickReason: baseStatus.lastKickReason || '',
+        connectedAt: null,
+        uptimeSeconds: 0,
+        reconnectAttempts: 0,
+        reconnectCount: baseStatus.reconnectCount || 0,
+        manuallyStopped,
+        totemCount: 0,
+        goldenAppleCount: 0,
+        foodCount: 0,
+        inventory: createEmptyInventorySnapshot(nextInvRev),
+        currentWindow: null,
+        lastStateAt: baseStatus.lastStateAt || null
+      }, 'wispbyte-monitor');
+      delete safeStatus.health;
+      delete safeStatus.food;
+      delete safeStatus.tps;
+      delete safeStatus.pingMs;
+
+      this.summaryLastAppliedSeq.set(id, requestSeq);
+      this.summaryCache.set(id, { timestamp: Date.now(), data: safeStatus });
+      if (!(this._hasActivePoller?.(existing.workerId) || this._hasActivePoller?.(id))) {
+        this.liveHeartbeats.delete(id);
+      }
+      const rawUpdated = await this.store.update(id, { status: safeStatus }, { returning: false });
+      this.lastDbStatusPersistAt.set(id, Date.now());
+      this.lastDbStatusFingerprint.delete(id);
+      this.bumpRevision(id);
+      this._emitPulse(id, 'worker_unavailable');
+      return this.publicView(rawUpdated || { ...existing, status: safeStatus });
+    });
+  }
+
   async touchHeartbeat(workerId, { fromPoll = false } = {}) {
     const id = String(workerId || '').trim().toLowerCase();
     return this.statusLock.run(id, async () => {
@@ -1444,12 +1510,12 @@ class WorkerRegistry {
     const worker = await this.find(workerId, { bypassCache: true });
     if (!worker || !worker.enabled) return null;
     const state = worker.status?.state || 'unknown';
-    const restriction = worker.status?.restriction || (['ip_limited', 'banned'].includes(state) ? state : null);
     const settings = worker.settings || {};
+    const isClearedAfterReset = Object.keys(settings).length === 0;
     return {
       state,
-      restriction,
-      restricted: Boolean(restriction),
+      restriction: null,
+      restricted: false,
       manuallyStopped: Boolean(worker.status?.manuallyStopped),
       settingsRevision: this.getSettingsRevision(worker.workerId),
       settings: {
@@ -1462,7 +1528,9 @@ class WorkerRegistry {
         spawnCommands: String(settings.spawnCommands || ''),
         autoChatSchedules: Array.isArray(settings.autoChatSchedules) ? settings.autoChatSchedules : [],
         botSchedules: Array.isArray(settings.botSchedules) ? settings.botSchedules : [],
-        ...(settings.proxyManaged ? { proxyUrl: settings.proxyCiphertext ? safeDecryptText(settings.proxyCiphertext, this.encryptionKey) : '' } : {})
+        ...(settings.proxyManaged || isClearedAfterReset
+          ? { proxyUrl: settings.proxyCiphertext ? safeDecryptText(settings.proxyCiphertext, this.encryptionKey) : '' }
+          : {})
       },
       credentials: safeDecryptJson(settings.mcCredentialsCiphertext, this.encryptionKey)
     };

@@ -968,6 +968,7 @@ function createApp({
     managerRuntimeSettings,
     registry,
     broker,
+    commandStore,
     fleetOperations,
     adminNotifier,
     discordClient,

@@ -416,7 +416,7 @@ function createUserApi({
       return 'Bot đang xử lý một lệnh bật/tắt khác, vui lòng đợi vài giây rồi thử lại.';
     }
     if (code === 'WORKER_RESTRICTED' || lower.includes('worker_restricted')) {
-      return 'Bot đang tạm khóa kết nối do máy chủ Minecraft giới hạn IP hoặc khóa tài khoản.';
+      return 'Worker đang báo thông báo giới hạn từ máy chủ. Hãy cập nhật tài khoản/Proxy rồi thử Chạy lại.';
     }
     if (code === 'INVALID_PROXY' || lower.includes('invalid_proxy')) {
       return 'Cấu hình Proxy SOCKS5 của bot không hợp lệ, vui lòng kiểm tra lại.';

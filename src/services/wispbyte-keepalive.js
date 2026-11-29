@@ -586,6 +586,7 @@ class WispbyteKeepAliveManager {
 
       const okCount = results.filter((r) => r.success).length;
       const expiredList = results.filter((r) => r.status === 'expired');
+      const errorList = results.filter((r) => r.status === 'error');
 
       if (notifyDiscord && expiredList.length > 0) {
         this.logger.warn?.('wispbyte_accounts_expired', { expiredCount: expiredList.length });
@@ -603,11 +604,27 @@ class WispbyteKeepAliveManager {
         }
       }
 
+      if (notifyDiscord && errorList.length > 0) {
+        this.logger.warn?.('wispbyte_panel_check_errors', { errorCount: errorList.length });
+        if (this.adminNotifier) {
+          void this.adminNotifier.sendAlert({
+            source: 'Wispbyte',
+            event: 'wispbyte_panel_unavailable',
+            message: `🚨 Phát hiện **${errorList.length}** tài khoản/panel Wispbyte lỗi kết nối hoặc không thể gia hạn (Unavailable)!`,
+            details: {
+              affectedAccounts: errorList.map((a) => `${a.name} (${a.id}): ${a.message || 'error'}`).join(' | ')
+            },
+            level: 'error'
+          });
+        }
+      }
+
       return {
         success: true,
         total: accounts.length,
         okCount,
         expiredCount: expiredList.length,
+        errorCount: errorList.length,
         results
       };
     } finally {
