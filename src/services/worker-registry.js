@@ -542,6 +542,9 @@ class WorkerRegistry {
     this.workerStateRev.delete(id);
     if (!preserveSettingsRev) this.workerSettingsRev.delete(id);
     this._lastBypassReloadAt.delete(id);
+    this._lastLogRefreshAt.delete(`chat:${id}`);
+    this._lastLogRefreshAt.delete(`event:${id}`);
+    this._lastLogRefreshAt.delete(`all:${id}`);
   }
 
   pruneStaleMemory() {
@@ -844,8 +847,32 @@ class WorkerRegistry {
     return this.statusLock.run(id, async () => {
       const record = await this.find(id, { bypassCache: true });
       if (!record || !record.enabled) throw new Error(`Worker ${workerId} is not registered or is disabled.`);
+      const prevLogRev = this.botLogRev.get(id) || 0;
+      const prevChatRev = this.botChatLogRev.get(id) || 0;
+      const botNumStr = record.botNumber !== null && record.botNumber !== undefined ? String(record.botNumber).trim() : '';
+
       await this.store.resetData(record.workerId);
+      if (typeof this.store?.clearLogs === 'function') {
+        await this.store.clearLogs(record.workerId, { botNumber: record.botNumber || null, kind: 'chat' }).catch(() => {});
+        await this.store.clearLogs(record.workerId, { botNumber: record.botNumber || null, kind: 'event' }).catch(() => {});
+      }
+      if (botNumStr && typeof this.store?.adapter?.deleteBotSettings === 'function') {
+        await this.store.adapter.deleteBotSettings(botNumStr).catch(() => {});
+      }
+      if (typeof this.store?.client?.from === 'function') {
+        for (const key of [...new Set([botNumStr, record.workerId].filter(Boolean))]) {
+          try {
+            await this.store.client.from('bot_settings').delete().eq('bot_id', key);
+          } catch (_) {}
+        }
+      }
+
       this.clearBotMemory(record.workerId, { preserveSettingsRev: true });
+      const recIdLower = String(record.workerId || id).trim().toLowerCase();
+      this.botLogsCache.set(recIdLower, []);
+      this.botChatLogsCache.set(recIdLower, []);
+      this.botLogRev.set(recIdLower, prevLogRev + 1);
+      this.botChatLogRev.set(recIdLower, prevChatRev + 1);
       this.bumpRevision(record.workerId);
       this.bumpSettingsRevision(record.workerId);
       const resetView = this.publicView(await this.find(record.workerId, { bypassCache: true }));
@@ -1511,7 +1538,6 @@ class WorkerRegistry {
     if (!worker || !worker.enabled) return null;
     const state = worker.status?.state || 'unknown';
     const settings = worker.settings || {};
-    const isClearedAfterReset = Object.keys(settings).length === 0;
     return {
       state,
       restriction: null,
@@ -1528,7 +1554,7 @@ class WorkerRegistry {
         spawnCommands: String(settings.spawnCommands || ''),
         autoChatSchedules: Array.isArray(settings.autoChatSchedules) ? settings.autoChatSchedules : [],
         botSchedules: Array.isArray(settings.botSchedules) ? settings.botSchedules : [],
-        ...(settings.proxyManaged || isClearedAfterReset
+        ...(settings.proxyManaged !== false
           ? { proxyUrl: settings.proxyCiphertext ? safeDecryptText(settings.proxyCiphertext, this.encryptionKey) : '' }
           : {})
       },

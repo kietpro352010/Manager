@@ -443,7 +443,7 @@ button:disabled,
   box-shadow: none;
 }
 
-input, select, textarea {
+input:not([type="checkbox"]):not([type="radio"]), select, textarea {
   width: 100%;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -460,12 +460,19 @@ input, select, textarea {
     background-color 200ms var(--ease-color);
 }
 
+input[type="radio"],
+input[type="checkbox"] {
+  width: auto;
+  min-block-size: 0;
+  padding: 0;
+}
+
 input::placeholder,
 textarea::placeholder {
   color: var(--text-dim);
 }
 
-input:focus, select:focus, textarea:focus {
+input:not([type="checkbox"]):not([type="radio"]):focus, select:focus, textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }

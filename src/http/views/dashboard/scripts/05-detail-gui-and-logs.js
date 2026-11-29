@@ -254,14 +254,14 @@ function detailStatusHtml() {
     accountPanel.style.display = canChangeAccount ? 'block' : 'none';
   }
 
-  // BUG-19: Ẩn #detailProxyPanel và #botProxyPanel trên giao diện theo role và quyền (allowAccountChange === false)
-  const canManageProxy = currentUser?.role === 'admin' && canChangeAccount;
-  const proxyPanels = document.querySelectorAll('#detailProxyPanel, #botProxyPanel');
-  proxyPanels.forEach(panel => {
-    panel.style.display = canManageProxy ? 'block' : 'none';
-  });
+  // Hiện #detailProxyPanel cho chủ bot (và admin) nếu allowAccountChange !== false; #botProxyPanel chỉ dành cho admin
+  const canManageProxy = canChangeAccount;
+  const detailProxyEl = document.getElementById('detailProxyPanel');
+  if (detailProxyEl) detailProxyEl.style.display = canManageProxy ? 'block' : 'none';
+  const botProxyEl = document.getElementById('botProxyPanel');
+  if (botProxyEl) botProxyEl.style.display = (currentUser?.role === 'admin' && canChangeAccount) ? 'block' : 'none';
 
-  // Render Proxy riêng của Bot (masked {enabled} từ snapshot; admin nạp chi tiết sau)
+  // Render Proxy riêng của Bot (masked {enabled} từ snapshot; nạp chi tiết qua GET /settings)
   if (canManageProxy) {
     renderDetailProxy(detailBot.settings?.proxy);
     void loadFullSettingsForAdmin();
@@ -291,6 +291,7 @@ function detailStatusHtml() {
       }
     }
   });
+  if (typeof syncDetailProxyLockState === 'function') syncDetailProxyLockState(isLockedUser, lockInfo);
   if (typeof renderDetailLifecycleAndTrail === 'function') renderDetailLifecycleAndTrail();
   if (typeof syncFormDirtyBadges === 'function') syncFormDirtyBadges();
 }
@@ -616,8 +617,7 @@ async function executeResetWorkerById(targetBotId, cleanMode) {
     }
     const uInput = document.getElementById('detailUsernameInput'); if (uInput) uInput.value = '';
     const pInput = document.getElementById('detailPasswordInput'); if (pInput) pInput.value = '';
-    const dChat = document.getElementById('detailChatLogs'); if (dChat) dChat.innerHTML = '<div style="color:var(--muted);padding:8px;">Chưa có tin nhắn nào.</div>';
-    const dLog = document.getElementById('detailEventLogs'); if (dLog) dLog.innerHTML = '<div style="color:var(--muted);padding:8px;">Chưa có nhật ký nào.</div>';
+    if (typeof resetDetailLocalUiState === 'function') resetDetailLocalUiState(targetBotId);
     detailStatusHtml();
     renderDetailAutoChatSchedules([]);
     renderDetailBotSchedules([]);

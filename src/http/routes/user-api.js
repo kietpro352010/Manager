@@ -270,6 +270,10 @@ function createUserApi({
     return entry.count <= 20;
   }
 
+  function canManageBotProxy(session) {
+    return Boolean(session && (session.role === 'admin' || session.allowAccountChange !== false));
+  }
+
   function resolveAdminProxyObject(worker) {
     if (!worker) return parseProxyUrlToObject('');
     if (worker.settings?.proxyCiphertext && registry.encryptionKey) {
@@ -1418,7 +1422,7 @@ function createUserApi({
         notifyOnAfkRecover: worker.settings?.notifyOnAfkRecover !== false,
         notifyOnReconnectExhausted: worker.settings?.notifyOnReconnectExhausted !== false,
         spawnCommands: canRevealMcAccount ? (worker.settings?.spawnCommands || '') : (worker.settings?.spawnCommands ? '********' : ''),
-        proxy: session.role === 'admin'
+        proxy: canManageBotProxy(session)
           ? resolveAdminProxyObject(worker)
           : { enabled: Boolean(worker.settings?.proxyManaged && worker.settings?.proxyCiphertext) },
         ...(canRevealMcAccount ? {
@@ -1770,13 +1774,13 @@ function createUserApi({
     }
   });
 
-  // 13. PROXY TEST & SETTINGS (ADMIN-ONLY, SEC-02 & F-09)
+  // 13. PROXY TEST & SETTINGS (Admin or bot-owning user with allowAccountChange !== false, SSRF-protected)
   router.post('/bot/:id/proxy/test', requireSession, async (req, res) => {
-    if (req.managerAuthSession?.role !== 'admin') {
-      return res.status(403).json({ ok: false, error: 'Chỉ Quản trị viên (ADMIN) mới được kiểm tra cấu hình Proxy.' });
-    }
     const perm = await checkBotPermissionAsync(req, req.params.id);
     if (!perm.allowed) return res.status(perm.status).json({ ok: false, error: perm.error, ...(perm.code ? { code: perm.code } : {}) });
+    if (!canManageBotProxy(req.managerAuthSession)) {
+      return res.status(403).json({ ok: false, error: 'Gói dịch vụ của bạn không cho phép kiểm tra cấu hình Proxy.' });
+    }
 
     let proxyUrl = '';
     try {
@@ -1805,21 +1809,21 @@ function createUserApi({
   });
 
   router.get('/bot/:id/proxy', requireSession, async (req, res) => {
-    if (req.managerAuthSession?.role !== 'admin') {
-      return res.status(403).json({ ok: false, error: 'Chỉ Quản trị viên (ADMIN) mới được xem cấu hình Proxy.' });
-    }
     const perm = await checkBotPermissionAsync(req, req.params.id);
     if (!perm.allowed) return res.status(perm.status).json({ ok: false, error: perm.error, ...(perm.code ? { code: perm.code } : {}) });
+    if (!canManageBotProxy(req.managerAuthSession)) {
+      return res.status(403).json({ ok: false, error: 'Gói dịch vụ của bạn không cho phép xem cấu hình Proxy.' });
+    }
 
     return res.json({ ok: true, proxy: resolveAdminProxyObject(perm.worker) });
   });
 
   router.post('/bot/:id/proxy', requireSession, async (req, res) => {
-    if (req.managerAuthSession?.role !== 'admin') {
-      return res.status(403).json({ ok: false, error: 'Chỉ Quản trị viên (ADMIN) mới được thay đổi cấu hình Proxy.' });
-    }
     const perm = await checkBotPermissionAsync(req, req.params.id);
     if (!perm.allowed) return res.status(perm.status).json({ ok: false, error: perm.error, ...(perm.code ? { code: perm.code } : {}) });
+    if (!canManageBotProxy(req.managerAuthSession)) {
+      return res.status(403).json({ ok: false, error: 'Gói dịch vụ của bạn không cho phép thay đổi cấu hình Proxy.' });
+    }
 
     let proxyUrl = '';
     try {
@@ -1835,11 +1839,12 @@ function createUserApi({
     try {
       await registry.updateProxy(perm.worker.workerId, proxyUrl || null);
       if (store && typeof store.addAudit === 'function') {
+        const actorRole = req.managerAuthSession.role === 'admin' ? 'admin' : 'user';
         await store.addAudit({
-          action: 'ADMIN_UPDATE_BOT_PROXY',
+          action: actorRole === 'admin' ? 'ADMIN_UPDATE_BOT_PROXY' : 'USER_UPDATE_BOT_PROXY',
           targetId: perm.worker.workerId,
           actorId: req.managerAuthSession.username,
-          actorRole: 'admin',
+          actorRole,
           actorIp: resolveClientIp(req) || '127.0.0.1',
           details: { enabled: Boolean(proxyUrl) }
         }).catch(() => {});
@@ -1870,7 +1875,8 @@ function createUserApi({
     const notifyKeys = ['userNotifyEnabled', 'notifyOnAfkKick', 'notifyOnAfkRecover', 'notifyOnReconnectExhausted'];
     const restrictedPatchKeys = [
       'alias', 'ecoMode', 'autoTotem', 'antiHungry', 'autoReconnect', 'antiAfkKick',
-      'autoChatSchedules', 'botSchedules', 'username', 'serverHost', 'serverPort', 'version'
+      'autoChatSchedules', 'botSchedules', 'username', 'serverHost', 'serverPort', 'version',
+      'proxy', 'proxyUrl'
     ];
     const hasNotifyChanges = notifyKeys.some((k) => patch[k] !== undefined);
     const hasRestrictedChange = (patch.spawnCommands !== undefined && patch.spawnCommands !== '********') ||
@@ -1908,8 +1914,8 @@ function createUserApi({
       }
 
       if (patch.proxy !== undefined || patch.proxyUrl !== undefined) {
-        if (!isAdmin) {
-          return res.status(403).json({ ok: false, error: 'Chỉ Quản trị viên (ADMIN) mới được thay đổi cấu hình Proxy.' });
+        if (!canManageBotProxy(req.managerAuthSession)) {
+          return res.status(403).json({ ok: false, error: 'Gói dịch vụ của bạn không cho phép thay đổi cấu hình Proxy.' });
         }
         const rawProxy = patch.proxy !== undefined ? patch.proxy : patch.proxyUrl;
         const parsedProxyUrl = resolveProxyInputWithSavedPassword(rawProxy, worker);

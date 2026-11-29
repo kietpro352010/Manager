@@ -718,21 +718,46 @@ class SupabaseWorkerStore {
 
   async clearLogs(workerId, { botNumber = null, kind = 'event' } = {}) {
     const id = String(workerId || '').trim();
-    const botKey = String(botNumber || id).trim();
+    const botNumStr = botNumber !== null && botNumber !== undefined ? String(botNumber).trim() : '';
+    const candidateKeys = [...new Set([botNumStr, id].filter(Boolean))];
+    const cutoffIso = new Date().toISOString();
     if (kind === 'chat') {
-      if (botNumber && this.adapter && typeof this.adapter.clearBotLogs === 'function') {
-        await this.adapter.clearBotLogs(String(botNumber), 'chat', new Date().toISOString()).catch(() => {});
+      if (botNumStr && this.adapter && typeof this.adapter.clearBotLogs === 'function') {
+        await this.adapter.clearBotLogs(botNumStr, 'chat', cutoffIso).catch(() => {});
+      } else if (/^[1-9][0-9]{0,8}$/.test(botNumStr) && this.client && typeof this.client.rpc === 'function') {
+        await Promise.resolve(this.client.rpc('set_bot_log_clear_cutoff', {
+          p_bot_id: botNumStr,
+          p_kind: 'chat',
+          p_cutoff: cutoffIso
+        })).catch(() => {});
       }
-      if (botKey && this.client && typeof this.client.from === 'function') {
-        try {
-          await this.client.from('bot_chat_logs').delete().eq('bot_id', botKey);
-        } catch (_) {}
+      if (this.client && typeof this.client.from === 'function') {
+        for (const key of candidateKeys) {
+          try {
+            await this.client.from('bot_chat_logs').delete().eq('bot_id', key);
+          } catch (_) {}
+        }
       }
       return true;
     }
     await this.update(id, { events: [], lastEvent: null }, { returning: false }).catch(() => {});
-    if (botNumber && this.adapter && typeof this.adapter.clearBotLogs === 'function') {
-      await this.adapter.clearBotLogs(String(botNumber), 'event', new Date().toISOString()).catch(() => {});
+    if (botNumStr && this.adapter && typeof this.adapter.clearBotLogs === 'function') {
+      await this.adapter.clearBotLogs(botNumStr, 'event', cutoffIso).catch(() => {});
+    } else if (/^[1-9][0-9]{0,8}$/.test(botNumStr) && this.client && typeof this.client.rpc === 'function') {
+      await Promise.resolve(this.client.rpc('set_bot_log_clear_cutoff', {
+        p_bot_id: botNumStr,
+        p_kind: 'event',
+        p_cutoff: cutoffIso
+      })).catch(() => {});
+    }
+    if (this.client && typeof this.client.from === 'function') {
+      for (const tbl of ['bot_event_logs', 'bot_position_logs', 'bot_position_state']) {
+        for (const key of candidateKeys) {
+          try {
+            await this.client.from(tbl).delete().eq('bot_id', key);
+          } catch (_) {}
+        }
+      }
     }
     this.invalidateCache(id);
     return true;

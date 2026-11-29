@@ -2,6 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const http = require('node:http');
 const express = require('express');
 
@@ -14,6 +16,7 @@ const { WispbyteWorkerMonitor } = require('../src/services/wispbyte-worker-monit
 const WispbyteKeepAliveManager = require('../src/services/wispbyte-keepalive');
 const { AdminNotifier } = require('../src/services/admin-notifier');
 const { createAdminApi } = require('../src/http/routes/admin-api');
+const { createUserApi } = require('../src/http/routes/user-api');
 const { createWorkerApi } = require('../src/http/routes/worker-api');
 
 const TEST_ENC_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -434,4 +437,242 @@ test('WISPBYTE-MON-02: WispbyteKeepAliveManager alerts Admin when panel ping ret
   assert.strictEqual(res.errorCount, 1);
   assert.strictEqual(sentAlerts.length, 1);
   assert.strictEqual(sentAlerts[0].event, 'wispbyte_panel_unavailable');
+});
+
+test('RESET-UI-CSS-01: reset mode radios exclude 100% text-input stretch and #detailProxyPanel is visible for users', () => {
+  const dashDir = path.join(__dirname, '../src/http/views/dashboard');
+  const baseCss = fs.readFileSync(path.join(dashDir, 'styles/01-tokens-and-base.css'), 'utf8');
+  const modalCss = fs.readFileSync(path.join(dashDir, 'styles/03-modals-and-profile.css'), 'utf8');
+  const respCss = fs.readFileSync(path.join(dashDir, 'styles/06-responsive-and-themes.css'), 'utf8');
+  const modalsHtml = fs.readFileSync(path.join(dashDir, 'partials/06-modals-extra.html'), 'utf8');
+  const detailHtml = fs.readFileSync(path.join(dashDir, 'partials/03-fleet-and-detail.html'), 'utf8');
+
+  assert.match(baseCss, /input:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\), select, textarea/);
+  assert.match(baseCss, /input\[type="radio"\],\s*input\[type="checkbox"\]\s*\{[\s\S]*width:\s*auto;/);
+  assert.match(respCss, /input:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\), select, textarea/);
+  assert.match(modalCss, /\.reset-mode-option\s+input\[type="radio"\]\s*\{[\s\S]*width:\s*16px;[\s\S]*height:\s*16px;/);
+  assert.match(modalsHtml, /class="modal-card reset-modal-card"/);
+  assert.match(modalsHtml, /class="reset-mode-list"/);
+  assert.match(detailHtml, /<div class="panel" id="detailProxyPanel">/);
+  assert.doesNotMatch(detailHtml, /class="panel admin-only" id="detailProxyPanel"/);
+});
+
+test('USER-PROXY-01: bot-owning user can configure/test/clear SOCKS5 proxy while SSRF & restricted users are blocked', async () => {
+  const supabase = createMockSupabaseClient();
+  const workerStore = new SupabaseWorkerStore(supabase, { cacheTtlMs: 0 });
+  const accessStore = new SupabaseDashboardStore(supabase);
+  await workerStore.initialize();
+  await accessStore.initialize();
+
+  const registry = new WorkerRegistry({ store: workerStore, accessStore, encryptionKey: TEST_ENC_KEY });
+  await registry.load();
+  await registry.add({ workerId: 'bot-uproxy-1', name: 'Bot UProxy 1', provider: 'wispbyte', secret: TEST_BOT_SECRET });
+  await registry.add({ workerId: 'bot-uproxy-other', name: 'Bot UProxy Other', provider: 'wispbyte', secret: TEST_BOT_SECRET });
+
+  await accessStore.setAccess('usr_proxy_owner', {
+    username: 'proxyowner',
+    password: 'Password123!',
+    role: 'user',
+    workerIds: ['bot-uproxy-1'],
+    allowAccountChange: true,
+    expiresAt: new Date(Date.now() + 86400000).toISOString()
+  }, 'admin');
+
+  let sessionState = {
+    userId: 'usr_proxy_owner',
+    username: 'proxyowner',
+    role: 'user',
+    status: 'active',
+    assignedBotIds: ['bot-uproxy-1'],
+    allowAccountChange: true,
+    expiresAt: Date.now() + 86400000
+  };
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.managerAuthSession = sessionState;
+    next();
+  });
+  app.use('/api/manager', createUserApi({
+    store: accessStore,
+    registry,
+    broker: { dispatch: async () => ({ ok: true }) },
+    config: { encryptionKey: TEST_ENC_KEY },
+    logger: createMockLogger()
+  }));
+
+  const srv = await startTestServer(app);
+  try {
+    // 1. User saves public SOCKS5 proxy on own bot (200)
+    const saveRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ proxy: { enabled: true, protocol: 'socks5', host: '8.8.4.4', port: 1080, username: 'u1', password: 'pw1' } })
+    });
+    assert.strictEqual(saveRes.status, 200);
+
+    // 2. GET /proxy and GET /settings return host/port/username with password omitted (hasPassword: true, password: undefined)
+    const getProxyRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy`);
+    assert.strictEqual(getProxyRes.status, 200);
+    const getProxyJson = await getProxyRes.json();
+    assert.strictEqual(getProxyJson.proxy.enabled, true);
+    assert.strictEqual(getProxyJson.proxy.host, '8.8.4.4');
+    assert.strictEqual(getProxyJson.proxy.hasPassword, true);
+    assert.strictEqual(getProxyJson.proxy.password, undefined);
+
+    const getSettingsRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/settings`);
+    assert.strictEqual(getSettingsRes.status, 200);
+    const getSettingsJson = await getSettingsRes.json();
+    assert.strictEqual(getSettingsJson.settings.proxy.host, '8.8.4.4');
+    assert.strictEqual(getSettingsJson.settings.proxy.hasPassword, true);
+    assert.strictEqual(getSettingsJson.settings.proxy.password, undefined);
+
+    // 3. POST /proxy/test succeeds on valid host with skipTcpProbe
+    const testRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy/test`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ proxy: { host: '8.8.4.4', port: 1080 }, skipTcpProbe: true })
+    });
+    assert.strictEqual(testRes.status, 200);
+
+    // 4. SSRF private IP blocked (400)
+    const ssrfRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ proxy: { enabled: true, protocol: 'socks5', host: '127.0.0.1', port: 1080 } })
+    });
+    assert.strictEqual(ssrfRes.status, 400);
+
+    // 5. Unassigned bot blocked (403)
+    const otherRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-other/proxy`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ proxy: { enabled: true, protocol: 'socks5', host: '8.8.4.4', port: 1080 } })
+    });
+    assert.strictEqual(otherRes.status, 403);
+
+    // 6. User with allowAccountChange: false blocked (403)
+    sessionState = { ...sessionState, allowAccountChange: false };
+    const blockedRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ proxy: { enabled: false } })
+    });
+    assert.strictEqual(blockedRes.status, 403);
+
+    // 7. Re-enabling allowAccountChange allows clearing proxy (200)
+    sessionState = { ...sessionState, allowAccountChange: true };
+    const clearRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ proxy: { enabled: false } })
+    });
+    assert.strictEqual(clearRes.status, 200);
+    assert.strictEqual((await registry.bootstrap('bot-uproxy-1')).settings.proxyUrl, '');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('RESET-WIPE-PROXY-CHAT-01: per-worker and /all/reset wipe proxy AND persisted bot_chat_logs completely', async () => {
+  const supabase = createMockSupabaseClient();
+  const workerStore = new SupabaseWorkerStore(supabase, { cacheTtlMs: 0 });
+  const accessStore = new SupabaseDashboardStore(supabase);
+  await workerStore.initialize();
+  await accessStore.initialize();
+
+  const registry = new WorkerRegistry({ store: workerStore, accessStore, encryptionKey: TEST_ENC_KEY });
+  await registry.load();
+  const added = await registry.add({ workerId: 'bot-wipe-1', name: 'Bot Wipe 1', provider: 'wispbyte', secret: TEST_BOT_SECRET });
+  const botNumKey = String(added.worker.botNumber || 'bot-wipe-1');
+
+  const mockBroker = {
+    dispatch: async () => ({ ok: true, delivered: true, result: { ok: true } })
+  };
+  const mockCommandStore = { clearWorker: async () => {} };
+  const fleetOperations = new FleetOperations({
+    registry,
+    broker: mockBroker,
+    store: accessStore,
+    commandStore: mockCommandStore,
+    logger: createMockLogger()
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.managerAuthSession = { username: 'admin', role: 'admin', userId: 'admin', assignedBotIds: ['bot-wipe-1'] };
+    next();
+  });
+  app.use('/api/admin', createAdminApi({
+    store: accessStore,
+    entitlementService: {},
+    registry,
+    broker: mockBroker,
+    commandStore: mockCommandStore,
+    fleetOperations,
+    adminNotifier: null,
+    config: {},
+    logger: createMockLogger(),
+    resetSessionAuthCache: () => {}
+  }));
+  app.use('/api/manager', createUserApi({
+    store: accessStore,
+    registry,
+    broker: mockBroker,
+    config: { encryptionKey: TEST_ENC_KEY },
+    logger: createMockLogger()
+  }));
+
+  async function seedProxyAndChat() {
+    await registry.updateProxy('bot-wipe-1', 'socks5://u:pw@8.8.4.4:1080');
+    await registry.addEvent('bot-wipe-1', { type: 'chat', message: '<Steve> old chat msg 1', occurredAt: new Date().toISOString() });
+    await workerStore.addChatLog(botNumKey, { type: 'chat', message: '<Steve> persisted chat by botNumber', occurredAt: new Date().toISOString() });
+    await workerStore.addChatLog('bot-wipe-1', { type: 'chat', message: '<Steve> persisted chat by workerId', occurredAt: new Date().toISOString() });
+    await supabase.from('bot_settings').upsert({ bot_id: botNumKey, proxy: { enabled: true, host: '8.8.4.4' } });
+  }
+
+  const srv = await startTestServer(app);
+  try {
+    // A. Per-worker Reset (mode='data') wipes proxy + bot_chat_logs + chatLogsCache
+    await seedProxyAndChat();
+    assert.ok(supabase.db.tables.get('bot_chat_logs').size >= 2);
+    const resetOne = await fetch(`${srv.baseUrl}/api/admin/bot/bot-wipe-1/reset-customer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'data', removeAssignment: false })
+    });
+    assert.strictEqual(resetOne.status, 200);
+
+    const chatsAfterOne = await (await fetch(`${srv.baseUrl}/api/manager/bot/bot-wipe-1/chat-logs`)).json();
+    assert.deepStrictEqual(chatsAfterOne.logs, [], 'GET /chat-logs must return empty array after per-worker reset');
+    assert.strictEqual(supabase.db.tables.get('bot_chat_logs').size, 0, 'bot_chat_logs table must be cleared');
+    assert.strictEqual(supabase.db.tables.get('bot_settings').has(botNumKey), false, 'bot_settings row must be deleted');
+
+    const proxyAfterOne = await (await fetch(`${srv.baseUrl}/api/manager/bot/bot-wipe-1/proxy`)).json();
+    assert.strictEqual(proxyAfterOne.proxy.enabled, false);
+    assert.strictEqual(proxyAfterOne.proxy.host, '');
+    await registry.updateSettings('bot-wipe-1', { ecoMode: false });
+    assert.strictEqual((await registry.bootstrap('bot-wipe-1')).settings.proxyUrl, '', 'bootstrap must keep sending empty proxyUrl even after updating non-proxy setting');
+
+    // B. Global /all/reset wipes proxy + bot_chat_logs + chatLogsCache
+    await seedProxyAndChat();
+    assert.ok(supabase.db.tables.get('bot_chat_logs').size >= 2);
+    const resetAll = await fetch(`${srv.baseUrl}/api/admin/all/reset`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'data', removeAssignments: false })
+    });
+    assert.strictEqual(resetAll.status, 200);
+
+    const chatsAfterAll = await (await fetch(`${srv.baseUrl}/api/manager/bot/bot-wipe-1/chat-logs`)).json();
+    assert.deepStrictEqual(chatsAfterAll.logs, [], 'GET /chat-logs must return empty array after global /all/reset');
+    assert.strictEqual(supabase.db.tables.get('bot_chat_logs').size, 0, 'bot_chat_logs table must be cleared on /all/reset');
+    const proxyAfterAll = await (await fetch(`${srv.baseUrl}/api/manager/bot/bot-wipe-1/proxy`)).json();
+    assert.strictEqual(proxyAfterAll.proxy.enabled, false);
+    assert.strictEqual(proxyAfterAll.proxy.host, '');
+  } finally {
+    await srv.close();
+  }
 });

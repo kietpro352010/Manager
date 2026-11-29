@@ -1017,12 +1017,12 @@ function renderDetailProxy(proxy) {
   }
 }
 
-// SEC-06/BUG-17: snapshot công khai chỉ chứa proxy { enabled }. Admin phải tải chi
-// tiết đầy đủ (host/port/username + mật khẩu masked) từ GET /settings 1 lần khi mở bot (BW-02).
-// Non-admin gọi hàm này là no-op (proxy đã bị Manager strip khỏi session data).
+// SEC-06/BUG-17: snapshot công khai chỉ chứa proxy { enabled }. Chủ sở hữu bot (hoặc admin)
+// tải chi tiết proxy (host/port/username + mật khẩu masked) từ GET /settings 1 lần khi mở bot (BW-02).
 let _loadedAdminSettingsBotId = null;
 async function loadFullSettingsForAdmin(force = false) {
-  if (currentUser?.role !== 'admin' || selectedBotId === null) return;
+  const canManageProxy = currentUser?.role === 'admin' || currentUser?.allowAccountChange !== false;
+  if (!currentUser || !canManageProxy || selectedBotId === null) return;
   const targetId = String(selectedBotId);
   if (!force && _loadedAdminSettingsBotId === targetId) return;
   _loadedAdminSettingsBotId = targetId;
@@ -1037,6 +1037,45 @@ async function loadFullSettingsForAdmin(force = false) {
     if (_loadedAdminSettingsBotId === targetId) _loadedAdminSettingsBotId = null;
     // Không phá trang nếu worker offline — badge {enabled} từ snapshot vẫn hiển thị.
   }
+}
+
+function syncDetailProxyLockState(isLockedUser, lockInfo) {
+  const panel = document.getElementById('detailProxyPanel');
+  if (!panel) return;
+  const controls = panel.querySelectorAll('input, select, button');
+  controls.forEach((el) => {
+    el.disabled = Boolean(isLockedUser);
+    el.style.opacity = isLockedUser ? '0.55' : '';
+    el.style.cursor = isLockedUser ? 'not-allowed' : '';
+    el.title = isLockedUser
+      ? (lockInfo?.reason === 'maintenance'
+          ? ('Hệ thống đang bảo trì: ' + (lockInfo.message || ''))
+          : 'Tính năng bị vô hiệu hóa do tài khoản đã hết hạn. Hãy gia hạn key để sử dụng.')
+      : '';
+  });
+}
+
+function resetDetailLocalUiState(targetBotId = null) {
+  _loadedAdminSettingsBotId = null;
+  if (targetBotId && detailBot && String(detailBot.workerId || detailBot.id || selectedBotId || '') !== String(targetBotId)) {
+    return;
+  }
+  if (typeof resetDetailLogFilters === 'function') resetDetailLogFilters();
+  if (typeof lastChatRevision !== 'undefined') lastChatRevision = -1;
+  if (typeof lastEventRevision !== 'undefined') lastEventRevision = -1;
+  if (detailBot) {
+    detailBot.proxyEnabled = false;
+    if (detailBot.settings && typeof detailBot.settings === 'object') {
+      detailBot.settings.proxy = { enabled: false };
+    }
+  }
+  renderDetailProxy({ enabled: false, protocol: 'socks5', host: '', port: '', username: '', password: '', hasPassword: false });
+  const testResDiv = document.getElementById('detailProxyTestResult');
+  if (testResDiv) {
+    testResDiv.textContent = 'Proxy có thể dùng chung giữa các bot. Hỗ trợ chuẩn giao thức SOCKS5 để đổi IP kết nối an toàn.';
+  }
+  if (typeof renderFilteredDetailChat === 'function') renderFilteredDetailChat(false);
+  if (typeof renderFilteredDetailEvents === 'function') renderFilteredDetailEvents(false);
 }
 
 async function saveDetailProxy() {
@@ -1309,10 +1348,19 @@ async function confirmResetAllWorkersModal() {
       });
     }
     showToast(data.message || 'Đã Reset tất cả Worker thành công!', 'success');
+    resetDetailLocalUiState(null);
+    if (detailBot) {
+      detailBot.username = '';
+      detailBot.status = 'offline';
+      detailBot.manuallyStopped = true;
+    }
+    const uInput = document.getElementById('detailUsernameInput'); if (uInput) uInput.value = '';
+    const pInput = document.getElementById('detailPasswordInput'); if (pInput) pInput.value = '';
     lastHomeSig = '';
     await Promise.allSettled([
       typeof refreshHome === 'function' ? refreshHome() : Promise.resolve(),
-      typeof refreshUserManagementPage === 'function' ? refreshUserManagementPage() : Promise.resolve()
+      typeof refreshUserManagementPage === 'function' ? refreshUserManagementPage() : Promise.resolve(),
+      (selectedBotId !== null && typeof refreshDetail === 'function') ? refreshDetail(true) : Promise.resolve()
     ]);
   } catch (err) {
     if (typeof setFleetActionFeedback === 'function') {
