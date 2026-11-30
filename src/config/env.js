@@ -199,6 +199,8 @@ function loadConfig(env = process.env) {
     link4mRewardEnabled: bool(env.LINK4M_REWARD_ENABLED, false),
     link4mRewardHours: positiveInt(env.LINK4M_REWARD_HOURS, 12, 1, 48),
     link4mDailyLimit: positiveInt(env.LINK4M_DAILY_LIMIT, 2, 1, 10),
+    vuotnhanhApiToken: String(env.VUOTNHANH_API_KEY || env.VUOTNHANH_API_TOKEN || '').trim(),
+    vuotnhanhRewardEnabled: bool(env.VUOTNHANH_REWARD_ENABLED, false),
     wispbyteCookie: String(env.WISPBYTE_COOKIE || '').trim(),
     wispbytePanelUrl: String(env.WISPBYTE_PANEL_URL || 'https://wispbyte.com/client').trim(),
     wispbyteAccountsJson: String(env.WISPBYTE_ACCOUNTS || '').trim(),

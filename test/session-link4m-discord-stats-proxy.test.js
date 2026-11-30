@@ -19,6 +19,7 @@ const CommandBroker = require('../src/services/command-broker');
 const { EntitlementService } = require('../src/services/entitlement-service');
 const { AccessControl } = require('../src/services/access-control');
 const { Link4mService } = require('../src/services/link4m-service');
+const { ManagerRuntimeSettings } = require('../src/services/manager-runtime-settings');
 const AsyncKeyLock = require('../src/services/async-key-lock');
 const { parseProxyBatchInput } = require('../src/services/proxy-vault');
 const { encryptSecret, encryptUserPassword } = require('../src/utils/secrets');
@@ -28,7 +29,7 @@ const schemaSql = require('../src/storage/schema-sql');
 const TEST_ENC_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const quietLogger = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
 
-async function createFullTestEnv({ discordClient = null, seedBots = null } = {}) {
+async function createFullTestEnv({ discordClient = null, seedBots = null, shortlinkFetch = null } = {}) {
   const encryptionKey = Buffer.from(TEST_ENC_KEY, 'hex');
   const supabaseServer = await createMockSupabaseServer();
   const supabaseClient = createSupabaseClient({ url: supabaseServer.url, secretKey: supabaseServer.secretKey });
@@ -83,9 +84,31 @@ async function createFullTestEnv({ discordClient = null, seedBots = null } = {})
   const userLock = new AsyncKeyLock();
   const entitlementService = new EntitlementService({ store: accessStore, registry, accessControl, userLock });
 
+  let managerRuntimeSettings = null;
+  let link4mService = null;
+  if (shortlinkFetch) {
+    managerRuntimeSettings = new ManagerRuntimeSettings({
+      store: accessStore,
+      encryptionKey,
+      initial: { publicBaseUrl: '', renderApiKey: '', link4mApiToken: '', link4mSecretKey: '', vuotnhanhApiToken: '' }
+    });
+    await managerRuntimeSettings.initialize();
+    link4mService = new Link4mService({
+      store: accessStore,
+      accessControl,
+      userLock,
+      config,
+      logger: quietLogger,
+      fetchImpl: shortlinkFetch
+    });
+    await link4mService.initialize();
+  }
+
   const app = createApp({
     store: accessStore,
     entitlementService,
+    link4mService,
+    managerRuntimeSettings,
     registry,
     broker,
     commandStore,
@@ -108,6 +131,8 @@ async function createFullTestEnv({ discordClient = null, seedBots = null } = {})
     workerStore,
     registry,
     broker,
+    link4mService,
+    managerRuntimeSettings,
     close: async () => {
       app.locals?.closeAllSseClients?.();
       server.closeIdleConnections?.();
@@ -818,6 +843,293 @@ test('PROXY-VAULT-STATS-ADMINID-01: multi-format proxy import/assign/RBAC, Admin
     vm.runInContext(`navigateTo('proxies');`, sandbox);
     assert.equal(getEl('proxyManagementPage').classList.contains('hidden'), false);
     assert.equal(getEl('statsPage').classList.contains('hidden'), true);
+  } finally {
+    await env.close();
+  }
+});
+
+test('VUOTNHANH-DUAL-01: VuotNhanh + Link4M side-by-side rewards, shared/per-provider daily limits, encrypted system settings, stats breakdown & dashboard UI', async () => {
+  const shortlinkCalls = [];
+  let seq = 0;
+  const env = await createFullTestEnv({
+    shortlinkFetch: async (url) => {
+      const urlStr = String(url);
+      shortlinkCalls.push(urlStr);
+      seq += 1;
+      const u = new URL(urlStr);
+      const isVn = u.hostname === 'vuotnhanh.com';
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          status: 'success',
+          message: '',
+          shortenedUrl: isVn ? `https://vuotnhanh.com/vnShort${seq}` : `https://link4m.co/l4mShort${seq}`
+        })
+      };
+    }
+  });
+
+  try {
+    await env.accessStore.setAccess('usr_dual1', {
+      id: 'usr_dual1',
+      username: 'dualuser',
+      password: encryptUserPassword('DualPass!123'),
+      role: 'user',
+      status: 'active',
+      workerIds: ['bot-01'],
+      allowAccountChange: true,
+      expiresAt: new Date(Date.now() + 3600 * 1000).toISOString()
+    }, 'seed');
+
+    const adminLogin = await fetch(`${env.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'AdminStrongPassword!99' })
+    }).then((r) => r.json());
+    const userLogin = await fetch(`${env.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'dualuser', password: 'DualPass!123' })
+    }).then((r) => r.json());
+
+    const adminHeaders = { authorization: `Bearer ${adminLogin.token}` };
+    const userHeaders = { authorization: `Bearer ${userLogin.token}` };
+
+    // 1. Admin configures shared settings + enables both Link4M and Vượt Nhanh (per_provider quota)
+    const saveCfgRes = await fetch(`${env.baseUrl}/api/manager/settings/system`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...adminHeaders },
+      body: JSON.stringify({
+        publicBaseUrl: 'https://mgr.example.com',
+        link4mRewardHours: 12,
+        link4mDailyLimit: 1,
+        link4mQuotaScope: 'per_provider',
+        link4mRewardEnabled: true,
+        link4mMode: 'api',
+        link4mApiToken: 'l4m-tok-1',
+        vuotnhanhRewardEnabled: true,
+        vuotnhanhMode: 'api',
+        vuotnhanhApiToken: 'vn-tok-1'
+      })
+    });
+    assert.equal(saveCfgRes.status, 200);
+    const saveCfgJson = await saveCfgRes.json();
+    assert.equal(saveCfgJson.ok, true);
+    assert.equal(saveCfgJson.settings.link4mApiToken, '********');
+    assert.equal(saveCfgJson.settings.vuotnhanhApiToken, '********');
+    assert.equal(saveCfgJson.settings.link4mQuotaScope, 'per_provider');
+    assert.equal(saveCfgJson.settings.vuotnhanhApiTokenCiphertext, undefined);
+
+    const getCfgJson = await fetch(`${env.baseUrl}/api/manager/settings/system`, { headers: adminHeaders }).then((r) => r.json());
+    assert.equal(getCfgJson.ok, true);
+    assert.equal(getCfgJson.settings.link4mRewardEnabled, true);
+    assert.equal(getCfgJson.settings.vuotnhanhRewardEnabled, true);
+    assert.equal(getCfgJson.settings.link4mApiToken, '********');
+    assert.equal(getCfgJson.settings.vuotnhanhApiToken, '********');
+    assert.equal(JSON.stringify(getCfgJson).includes('vn-tok-1'), false);
+    assert.equal(JSON.stringify(getCfgJson).includes('l4m-tok-1'), false);
+
+    // 2. User starts Vượt Nhanh attempt
+    const startVnRes = await fetch(`${env.baseUrl}/api/rewards/vuotnhanh/start`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...userHeaders },
+      body: JSON.stringify({ provider: 'vuotnhanh' })
+    });
+    assert.equal(startVnRes.status, 200);
+    const startVnJson = await startVnRes.json();
+    assert.equal(startVnJson.ok, true);
+    assert.ok(String(startVnJson.attemptId || '').startsWith('vn_'), 'Vượt Nhanh attemptId must start with vn_');
+    assert.equal(startVnJson.redirectUrl, 'https://vuotnhanh.com/vnShort1');
+
+    assert.equal(shortlinkCalls.length, 1);
+    const apiReqUrl = new URL(shortlinkCalls[0]);
+    assert.equal(apiReqUrl.origin + apiReqUrl.pathname, 'https://vuotnhanh.com/api');
+    assert.equal(apiReqUrl.searchParams.get('api'), 'vn-tok-1');
+    const vnReturnTarget = new URL(apiReqUrl.searchParams.get('url'));
+    assert.equal(vnReturnTarget.pathname, '/api/rewards/vuotnhanh/return');
+    assert.equal(vnReturnTarget.searchParams.get('attempt'), startVnJson.attemptId);
+    const vnNonce = vnReturnTarget.searchParams.get('token');
+    assert.ok(vnNonce && vnNonce.length > 5);
+
+    // 3. Backdate created_at past MIN_SOLVE_MS (12s), verify return HTML + claim via /api/rewards/vuotnhanh/verify
+    const attemptsTable = env.supabaseServer.db.tables.get('manager_link4m_attempts');
+    const vnRow = attemptsTable.get(startVnJson.attemptId);
+    assert.ok(vnRow);
+    vnRow.created_at = new Date(Date.now() - 20_000).toISOString();
+
+    const returnHtml = await fetch(
+      `${env.baseUrl}/api/rewards/vuotnhanh/return?attempt=${encodeURIComponent(startVnJson.attemptId)}&token=${encodeURIComponent(vnNonce)}`
+    ).then((r) => r.text());
+    assert.ok(returnHtml.includes('/api/rewards/vuotnhanh/verify'), 'Return page must post verification to /api/rewards/vuotnhanh/verify');
+
+    const verifyVnJson = await fetch(`${env.baseUrl}/api/rewards/vuotnhanh/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ attemptId: startVnJson.attemptId, token: vnNonce })
+    }).then((r) => r.json());
+    assert.equal(verifyVnJson.ok, true);
+    assert.equal(verifyVnJson.isRewarded, true);
+    assert.equal(verifyVnJson.rewardHours, 12);
+
+    // 4. Per-provider dailyLimit=1: vuotnhanh has 1/1 (ineligible), link4m has 0/1 (eligible after 5s cooldown clears)
+    vnRow.rewarded_at = new Date(Date.now() - 7000).toISOString();
+    const statusPerProv = await fetch(`${env.baseUrl}/api/rewards/link4m/status`, { headers: userHeaders }).then((r) => r.json());
+    assert.equal(statusPerProv.ok, true);
+    assert.equal(statusPerProv.quotaScope, 'per_provider');
+    assert.equal(statusPerProv.providers.vuotnhanh.todayCount, 1);
+    assert.equal(statusPerProv.providers.vuotnhanh.eligible, false);
+    assert.equal(statusPerProv.providers.link4m.todayCount, 0);
+    assert.equal(statusPerProv.providers.link4m.eligible, true);
+
+    // 5. Switch to shared dailyLimit=1 -> Link4M is blocked because 1/1 was used via Vượt Nhanh
+    const switchSharedRes = await fetch(`${env.baseUrl}/api/manager/settings/system`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...adminHeaders },
+      body: JSON.stringify({ link4mQuotaScope: 'shared', link4mDailyLimit: 1 })
+    });
+    assert.equal(switchSharedRes.status, 200);
+
+    const blockedStart = await fetch(`${env.baseUrl}/api/rewards/link4m/start`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...userHeaders },
+      body: JSON.stringify({ provider: 'link4m' })
+    });
+    assert.equal(blockedStart.status, 400);
+
+    // Increase shared dailyLimit=2 -> Link4M succeeds and /api/admin/stats separates link4m vs vuotnhanh completions
+    const bumpLimitRes = await fetch(`${env.baseUrl}/api/manager/settings/system`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...adminHeaders },
+      body: JSON.stringify({ link4mDailyLimit: 2 })
+    });
+    assert.equal(bumpLimitRes.status, 200);
+
+    const startL4mRes = await fetch(`${env.baseUrl}/api/rewards/link4m/start`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...userHeaders },
+      body: JSON.stringify({ provider: 'link4m' })
+    });
+    assert.equal(startL4mRes.status, 200);
+    const startL4mJson = await startL4mRes.json();
+    assert.ok(String(startL4mJson.attemptId || '').startsWith('l4m_'));
+    const l4mReqUrl = new URL(shortlinkCalls[1]);
+    const l4mNonce = new URL(l4mReqUrl.searchParams.get('url')).searchParams.get('token');
+    const l4mRow = attemptsTable.get(startL4mJson.attemptId);
+    l4mRow.created_at = new Date(Date.now() - 20_000).toISOString();
+
+    const verifyL4mJson = await fetch(`${env.baseUrl}/api/rewards/link4m/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ attemptId: startL4mJson.attemptId, token: l4mNonce })
+    }).then((r) => r.json());
+    assert.equal(verifyL4mJson.ok, true);
+    assert.equal(verifyL4mJson.isRewarded, true);
+
+    const statsJson = await fetch(`${env.baseUrl}/api/admin/stats`, { headers: adminHeaders }).then((r) => r.json());
+    assert.equal(statsJson.ok, true);
+    assert.equal(statsJson.summary.link4m.totalCompleted, 2);
+    assert.equal(statsJson.summary.link4m.link4mOnlyCompleted, 1);
+    assert.equal(statsJson.summary.link4m.vuotnhanhCompleted, 1);
+
+    // 6. Dashboard HTML & VM check for side-by-side buttons + unified modal + toggleVuotnhanhSetting
+    const html = dashboardParts.HTML;
+    for (const marker of [
+      'id="btnUserLink4mReward"',
+      'id="btnUserVuotnhanhReward"',
+      'id="btnExpiredLink4mReward"',
+      'id="btnExpiredVuotnhanhReward"',
+      'id="link4mToggleBtn"',
+      'id="vuotnhanhToggleBtn"',
+      'id="link4mModalQuotaScope"',
+      'id="vuotnhanhModalEnabled"',
+      'id="vuotnhanhModalMode"',
+      'id="vuotnhanhModalApiToken"'
+    ]) {
+      assert.ok(html.includes(marker), `Dashboard HTML must contain ${marker}`);
+    }
+
+    const elements = new Map();
+    const getEl = (id) => {
+      if (!elements.has(id)) {
+        const classes = new Set();
+        elements.set(id, {
+          id, value: '', textContent: '', innerHTML: '', disabled: false, title: '', checked: false,
+          children: [], style: { setProperty: () => {} }, dataset: {},
+          classList: { add: (...a) => a.forEach((c) => classes.add(c)), remove: (...a) => a.forEach((c) => classes.delete(c)), contains: (c) => classes.has(c), toggle: () => {} },
+          appendChild: () => {}, addEventListener: () => {}, remove: () => {}, setAttribute(k, v) { this[k] = v; }, getAttribute(k) { return this[k] || null; },
+          getContext: () => null, focus() {}, blur() {}, scrollTo() {}, closest: () => null
+        });
+      }
+      return elements.get(id);
+    };
+    const postedBodies = [];
+    const sandbox = {
+      console, setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {}, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {},
+      URL, URLSearchParams, AbortController, AbortSignal, FormData, RegExp, Error, Intl, Date, Math, JSON, Array, Object, Number, String, Boolean, Promise, Map, Set,
+      parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+      fetch: async (u, opts = {}) => {
+        if (opts?.method === 'POST') postedBodies.push({ url: u, body: JSON.parse(opts.body) });
+        if (String(u).includes('/api/rewards/link4m/status')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            text: async () => JSON.stringify({
+              ok: true,
+              enabled: true,
+              vuotnhanhEnabled: true,
+              dailyLimit: 2,
+              rewardHours: 12,
+              quotaScope: 'per_provider',
+              cooldownRemainingMs: 0,
+              providers: {
+                link4m: { enabled: true, todayCount: 0, remainingAttempts: 2 },
+                vuotnhanh: { enabled: true, todayCount: 1, remainingAttempts: 1 }
+              }
+            })
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          text: async () => JSON.stringify({ ok: true, settings: {} })
+        };
+      },
+      navigator: { onLine: true, clipboard: { writeText: async () => {} } },
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      location: { href: 'http://127.0.0.1/', origin: 'http://127.0.0.1', pathname: '/', search: '', hash: '' },
+      history: { replaceState() {}, pushState() {} },
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      document: {
+        hidden: false, activeElement: null,
+        documentElement: { setAttribute() {}, style: { setProperty() {} }, classList: { add() {}, remove() {}, contains: () => false } },
+        body: getEl('__body'),
+        getElementById: getEl,
+        querySelector: () => null, querySelectorAll: () => [],
+        createElement: (tag) => getEl('dyn_' + tag),
+        addEventListener: () => {}
+      },
+      addEventListener: () => {}
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(dashboardParts.SCRIPTS, sandbox);
+
+    await vm.runInContext('loadLink4mStatus()', sandbox);
+    assert.equal(getEl('btnUserLink4mReward').style.display, 'inline-flex');
+    assert.equal(getEl('btnUserVuotnhanhReward').style.display, 'inline-flex');
+    assert.ok(getEl('btnUserLink4mReward').innerHTML.includes('0/2 lượt'));
+    assert.ok(getEl('btnUserVuotnhanhReward').innerHTML.includes('1/2 lượt'));
+    assert.equal(getEl('btnExpiredLink4mReward').style.display, 'inline-flex');
+    assert.equal(getEl('btnExpiredVuotnhanhReward').style.display, 'inline-flex');
+
+    await vm.runInContext('toggleVuotnhanhSetting()', sandbox);
+    const toggleCall = postedBodies.find((p) => p.url.includes('/api/manager/settings/system'));
+    assert.deepEqual(toggleCall.body, { vuotnhanhRewardEnabled: true });
   } finally {
     await env.close();
   }

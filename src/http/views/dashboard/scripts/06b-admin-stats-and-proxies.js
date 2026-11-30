@@ -136,6 +136,9 @@ function renderAdminStatsSummary(data) {
   setText(
     'statsKpiLinkSub',
     'Hôm nay: ' + formatStatInt(l.todayCompleted) +
+    (Number(l.vuotnhanhCompleted) > 0 || Number(l.link4mOnlyCompleted) > 0
+      ? ' · Link4M: ' + formatStatInt(l.link4mOnlyCompleted) + ' · Vượt Nhanh: ' + formatStatInt(l.vuotnhanhCompleted)
+      : '') +
     ' · Mở link: ' + formatStatInt(l.totalAttempts) +
     ' (' + (l.completionRate || 0) + '%) · +' + formatStatInt(l.totalHoursGranted) + 'h'
   );

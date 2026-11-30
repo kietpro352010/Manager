@@ -191,7 +191,13 @@ class QueryEngine {
       }
 
       const op = valStr.substring(0, dotIdx);
-      const val = decodeURIComponent(valStr.substring(dotIdx + 1));
+      const rawOperand = valStr.substring(dotIdx + 1);
+      let val = rawOperand;
+      try {
+        val = decodeURIComponent(rawOperand);
+      } catch (_) {
+        val = rawOperand;
+      }
       result = result.filter((row) => QueryEngine.matchCondition(row[key], op, val));
     }
 
@@ -384,12 +390,16 @@ class QueryEngine {
     }
 
     if (op === 'like' || op === 'ilike') {
-      const pat = targetVal.replace(/^[%\*]|[%\*]$/g, '');
       const rStr = String(rowVal ?? '');
-      if (op === 'ilike') {
-        return rStr.toLowerCase().includes(pat.toLowerCase());
+      const hasWildcard = /[*%]/.test(targetVal);
+      if (hasWildcard) {
+        const regexSrc = '^' + String(targetVal).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/[*%]/g, '.*') + '$';
+        return new RegExp(regexSrc, op === 'ilike' ? 'is' : 's').test(rStr);
       }
-      return rStr.includes(pat);
+      if (op === 'ilike') {
+        return rStr.toLowerCase().includes(String(targetVal).toLowerCase());
+      }
+      return rStr.includes(String(targetVal));
     }
 
     return true;
@@ -1350,13 +1360,21 @@ RpcRegistry.handlers = {
 
     const attemptsMap = db.tables.get('manager_link4m_attempts');
     const cleanUserLower = String(username || '').trim().toLowerCase();
+    const isVuotnhanh = String(attemptId || '').startsWith('vn_');
+    const settingsRow = db.tables.get('manager_settings')?.get('link4m_runtime');
+    const quotaScope = String(settingsRow?.value?.quotaScope || 'per_provider').toLowerCase() === 'shared'
+      ? 'shared'
+      : 'per_provider';
     const now = new Date();
     let countToday = 0;
     let lastRewardedMs = 0;
     for (const a of attemptsMap.values()) {
       const aUser = String(a.username || '').trim().toLowerCase();
       if (aUser === cleanUserLower && a.status === 'rewarded') {
-        if (a.vietnam_date === vnDate) countToday++;
+        const rowIsVn = String(a.attempt_id || '').startsWith('vn_');
+        if (a.vietnam_date === vnDate && (quotaScope === 'shared' || rowIsVn === isVuotnhanh)) {
+          countToday++;
+        }
         const rMs = a.rewarded_at ? Date.parse(a.rewarded_at) : 0;
         if (Number.isFinite(rMs) && rMs > lastRewardedMs) lastRewardedMs = rMs;
       }
@@ -1431,29 +1449,72 @@ RpcRegistry.handlers = {
 
   claim_manager_link4m_reward: async (db, params) => {
     const username = String(getParam(params, 'p_username', 'username') || '').trim().toLowerCase();
-    const attemptId = String(getParam(params, 'p_attempt_id', 'attempt_id') || '');
+    const attemptId = String(getParam(params, 'p_attempt_id', 'attempt_id') || '').trim();
+    const tokenHash = String(getParam(params, 'p_token_hash', 'token_hash') || '').trim();
+    const pRewardHours = Number(getParam(params, 'p_reward_hours', 'reward_hours') || 12) || 12;
     const usersMap = db.tables.get('manager_users');
     let userRow = null;
     if (usersMap) {
       for (const u of usersMap.values()) {
-        if (String(u.username || '').trim().toLowerCase() === username || String(u.id || '') === username) {
+        if (String(u.username || '').trim().toLowerCase() === username || String(u.id || '').toLowerCase() === username) {
           userRow = u;
           break;
         }
       }
     }
-    if (userRow?.is_permanent === true) {
-      const attemptsMap = db.tables.get('manager_link4m_attempts');
-      const row = attemptsMap?.get(attemptId);
-      if (row) {
-        row.status = 'rewarded';
-        row.rewarded_at = new Date().toISOString();
-        row.updated_at = new Date().toISOString();
-        attemptsMap.set(attemptId, row);
-      }
-      return { ok: true, permanent: true, expiresAt: null, message: 'Tài khoản của bạn là VIP Vĩnh viễn!' };
+    if (!userRow) return { ok: false, error: 'USER_NOT_FOUND', message: 'Tài khoản người dùng không tồn tại.' };
+    if (userRow.status === 'disabled') return { ok: false, error: 'USER_LOCKED', message: 'Tài khoản không ở trạng thái hợp lệ để nhận thưởng.' };
+    const attemptsMap = db.tables.get('manager_link4m_attempts');
+    const row = attemptsMap?.get(attemptId);
+    if (!row) return { ok: false, error: 'ATTEMPT_NOT_FOUND', message: 'Không tìm thấy phiên vượt link này.' };
+    if (tokenHash && row.token_hash !== tokenHash) return { ok: false, error: 'INVALID_TOKEN', message: 'Mã bảo mật phiên vượt link không hợp lệ.' };
+    if (row.status === 'rewarded') {
+      return {
+        ok: true,
+        replayed: true,
+        permanent: Boolean(userRow.is_permanent),
+        addedHours: userRow.is_permanent ? 0 : (Number(row.reward_hours || pRewardHours) || 12),
+        expiresAt: userRow.expires_at
+      };
     }
-    return RpcRegistry.handlers.manager_complete_link4m_reward(db, params);
+    const nowIso = new Date().toISOString();
+    if (userRow.is_permanent === true) {
+      row.status = 'rewarded';
+      row.verified_at = row.verified_at || nowIso;
+      row.rewarded_at = nowIso;
+      row.updated_at = nowIso;
+      attemptsMap.set(attemptId, row);
+      return { ok: true, permanent: true, addedHours: 0, expiresAt: null, message: 'Tài khoản của bạn là VIP Vĩnh viễn!' };
+    }
+    const addedHours = Math.max(1, Number(row.reward_hours || pRewardHours) || 12);
+    const nowMs = Date.now();
+    const prevExp = userRow.expires_at ? Date.parse(userRow.expires_at) : NaN;
+    const baseMs = Number.isFinite(prevExp) && prevExp > nowMs ? prevExp : nowMs;
+    const newExpiresAt = new Date(baseMs + addedHours * 3600000).toISOString();
+    userRow.expires_at = newExpiresAt;
+    if (['expired', 'grace_period', 'expiring'].includes(String(userRow.status || '').toLowerCase())) {
+      userRow.status = 'active';
+    }
+    userRow.updated_at = nowIso;
+    const accessMap = db.tables.get('manager_access');
+    if (accessMap && userRow.id && accessMap.has(userRow.id)) {
+      const accRow = accessMap.get(userRow.id);
+      accRow.expires_at = newExpiresAt;
+      if (['expired', 'grace_period', 'expiring'].includes(String(accRow.status || '').toLowerCase())) accRow.status = 'active';
+      accRow.updated_at = nowIso;
+    }
+    row.status = 'rewarded';
+    row.verified_at = row.verified_at || nowIso;
+    row.rewarded_at = nowIso;
+    row.updated_at = nowIso;
+    attemptsMap.set(attemptId, row);
+    return {
+      ok: true,
+      username: userRow.username,
+      addedHours,
+      expiresAt: newExpiresAt,
+      message: `Đã cộng thành công ${addedHours} giờ sử dụng vào tài khoản!`
+    };
   },
 
   rollback_manager_link4m_attempt: async (db, params) => {
@@ -1856,18 +1917,25 @@ function createMockSupabaseServer({ port = 0, initialData = {} } = {}) {
         );
       }
 
-      if (req.method === 'GET') {
+      if (req.method === 'GET' || req.method === 'HEAD') {
         const allRows = db.getAllRows(table);
         const filtered = QueryEngine.filterRows(allRows, searchParams);
 
         if (req.headers['accept'] === 'text/csv') {
           res.setHeader('content-type', 'text/csv');
-          return res.end(QueryEngine.toCsv(filtered));
+          return res.end(req.method === 'HEAD' ? undefined : QueryEngine.toCsv(filtered));
         }
 
         res.setHeader('content-type', 'application/json');
         if (req.headers['prefer']?.includes('count=exact')) {
-          res.setHeader('content-range', `0-${Math.max(0, filtered.length - 1)}/${filtered.length}`);
+          res.setHeader(
+            'content-range',
+            filtered.length === 0 ? '*/0' : `0-${filtered.length - 1}/${filtered.length}`
+          );
+        }
+        if (req.method === 'HEAD') {
+          res.statusCode = 200;
+          return res.end();
         }
         if (req.headers['accept']?.includes('vnd.pgrst.object+json')) {
           if (filtered.length === 0) {

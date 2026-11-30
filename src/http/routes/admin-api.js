@@ -2868,6 +2868,7 @@ function createAdminApi({
   router.get('/settings/system', async (_req, res) => {
     try {
       const l4mCfg = link4mService?.publicConfig?.() || {};
+      const vnCfg = l4mCfg.providers?.vuotnhanh || {};
       const defaultSettings = {
         publicBaseUrl: config.publicBaseUrl || '',
         renderApiKey: config.renderApiKey ? '********' : '',
@@ -2877,7 +2878,12 @@ function createAdminApi({
         link4mApiToken: (config.link4mApiToken || l4mCfg.hasApiToken || l4mCfg.providerConfigured) ? '********' : '',
         link4mRewardHours: Number(l4mCfg.rewardHours || config.link4mRewardHours || 12),
         link4mDailyLimit: Number(l4mCfg.dailyLimit || config.link4mDailyLimit || 2),
+        link4mQuotaScope: l4mCfg.quotaScope || 'per_provider',
         link4mSecretKey: (config.link4mSecretKey || l4mCfg.hasSecretKey || l4mCfg.webhookConfigured) ? '********' : '',
+        vuotnhanhRewardEnabled: l4mCfg.vuotnhanhConfiguredEnabled ?? Boolean(config.vuotnhanhRewardEnabled),
+        vuotnhanhMode: vnCfg.mode || l4mCfg.vuotnhanhMode || 'api',
+        vuotnhanhUrl: vnCfg.customUrl || l4mCfg.vuotnhanhUrl || '',
+        vuotnhanhApiToken: (config.vuotnhanhApiToken || vnCfg.hasApiToken || l4mCfg.hasVuotnhanhApiToken) ? '********' : '',
         wispbyteEnabled: true,
         trialGiftEnabled: Boolean(config.trialGiftEnabled ?? false),
         trialDays: Number(config.trialDays || 3)
@@ -2891,6 +2897,7 @@ function createAdminApi({
 
       const apiTokCheck = tryDecryptSystemSecret(persistedObj.link4mApiTokenCiphertext);
       const secKeyCheck = tryDecryptSystemSecret(persistedObj.link4mSecretKeyCiphertext);
+      const vnApiTokCheck = tryDecryptSystemSecret(persistedObj.vuotnhanhApiTokenCiphertext);
 
       const mergedSettings = {
         ...defaultSettings,
@@ -2898,6 +2905,12 @@ function createAdminApi({
       };
       if (persistedObj.link4mRewardEnabled === undefined && l4mCfg.configuredEnabled !== undefined) {
         mergedSettings.link4mRewardEnabled = Boolean(l4mCfg.configuredEnabled);
+      }
+      if (persistedObj.vuotnhanhRewardEnabled === undefined && l4mCfg.vuotnhanhConfiguredEnabled !== undefined) {
+        mergedSettings.vuotnhanhRewardEnabled = Boolean(l4mCfg.vuotnhanhConfiguredEnabled);
+      }
+      if (persistedObj.link4mQuotaScope === undefined && l4mCfg.quotaScope !== undefined) {
+        mergedSettings.link4mQuotaScope = l4mCfg.quotaScope;
       }
       if (persistedObj.link4mRewardHours === undefined && l4mCfg.rewardHours !== undefined) {
         mergedSettings.link4mRewardHours = Number(l4mCfg.rewardHours);
@@ -2908,10 +2921,15 @@ function createAdminApi({
       mergedSettings.trialGiftEnabled = Boolean(mergedSettings.trialGiftEnabled);
       mergedSettings.trialDays = Number.isFinite(Number(mergedSettings.trialDays)) ? Number(mergedSettings.trialDays) : 3;
       mergedSettings.link4mRewardEnabled = Boolean(mergedSettings.link4mRewardEnabled);
+      mergedSettings.vuotnhanhRewardEnabled = Boolean(mergedSettings.vuotnhanhRewardEnabled);
       mergedSettings.link4mRewardHours = Number.isFinite(Number(mergedSettings.link4mRewardHours)) ? Number(mergedSettings.link4mRewardHours) : 12;
       mergedSettings.link4mDailyLimit = Number.isFinite(Number(mergedSettings.link4mDailyLimit)) ? Number(mergedSettings.link4mDailyLimit) : 2;
+      mergedSettings.link4mQuotaScope = String(mergedSettings.link4mQuotaScope || '').trim().toLowerCase() === 'shared' ? 'shared' : 'per_provider';
       mergedSettings.link4mMode = ['api', 'custom_url'].includes(String(mergedSettings.link4mMode || '').trim().toLowerCase())
         ? String(mergedSettings.link4mMode).trim().toLowerCase()
+        : 'api';
+      mergedSettings.vuotnhanhMode = ['api', 'custom_url'].includes(String(mergedSettings.vuotnhanhMode || '').trim().toLowerCase())
+        ? String(mergedSettings.vuotnhanhMode).trim().toLowerCase()
         : 'api';
 
       // Verify actual usable/decryptable secrets rather than trusting stale masked placeholders
@@ -2927,14 +2945,23 @@ function createAdminApi({
             (l4mCfg.hasSecretKey !== undefined ? l4mCfg.hasSecretKey : l4mCfg.webhookConfigured) ||
             (persistedObj.hasLink4mSecretKey !== false && config.link4mSecretKey)
           );
+      const hasValidVnApiToken = vnApiTokCheck.present
+        ? !vnApiTokCheck.failed
+        : Boolean(
+            (vnCfg.hasApiToken !== undefined ? vnCfg.hasApiToken : (mergedSettings.vuotnhanhMode === 'api' && vnCfg.providerConfigured)) ||
+            (persistedObj.hasVuotnhanhApiToken !== false && config.vuotnhanhApiToken)
+          );
 
       mergedSettings.link4mApiToken = hasValidApiToken ? '********' : '';
       mergedSettings.link4mSecretKey = hasValidSecretKey ? '********' : '';
+      mergedSettings.vuotnhanhApiToken = hasValidVnApiToken ? '********' : '';
       if (apiTokCheck.failed) mergedSettings.link4mTokenDecryptionFailed = true;
       if (secKeyCheck.failed) mergedSettings.link4mSecretDecryptionFailed = true;
+      if (vnApiTokCheck.failed) mergedSettings.vuotnhanhTokenDecryptionFailed = true;
 
       delete mergedSettings.link4mApiTokenCiphertext;
       delete mergedSettings.link4mSecretKeyCiphertext;
+      delete mergedSettings.vuotnhanhApiTokenCiphertext;
 
       return res.json({
         ok: true,
@@ -2964,7 +2991,7 @@ function createAdminApi({
         }
         if (rawPatch.wispbyteEnabled !== undefined) patch.wispbyteEnabled = Boolean(rawPatch.wispbyteEnabled);
 
-        // Link4M settings fields
+        // Shortlink settings fields (Link4M + Vượt Nhanh)
         if (rawPatch.link4mRewardEnabled !== undefined) patch.link4mRewardEnabled = Boolean(rawPatch.link4mRewardEnabled);
         if (rawPatch.link4mMode !== undefined) {
           const modeVal = String(rawPatch.link4mMode || 'api').trim().toLowerCase();
@@ -2972,6 +2999,21 @@ function createAdminApi({
         }
         if (rawPatch.link4mUrl !== undefined) {
           patch.link4mUrl = validateHttpOrHttpsUrl(String(rawPatch.link4mUrl || '').trim().slice(0, 512), 'link4mUrl');
+        }
+        if (rawPatch.vuotnhanhRewardEnabled !== undefined) patch.vuotnhanhRewardEnabled = Boolean(rawPatch.vuotnhanhRewardEnabled);
+        if (rawPatch.vuotnhanhMode !== undefined) {
+          const vnModeVal = String(rawPatch.vuotnhanhMode || 'api').trim().toLowerCase();
+          patch.vuotnhanhMode = ['api', 'custom_url'].includes(vnModeVal) ? vnModeVal : 'api';
+        }
+        if (rawPatch.vuotnhanhUrl !== undefined) {
+          patch.vuotnhanhUrl = validateHttpOrHttpsUrl(String(rawPatch.vuotnhanhUrl || '').trim().slice(0, 512), 'vuotnhanhUrl');
+        }
+        if (rawPatch.link4mQuotaScope !== undefined || rawPatch.quotaScope !== undefined) {
+          const rawScope = String(rawPatch.link4mQuotaScope ?? rawPatch.quotaScope ?? 'per_provider').trim().toLowerCase();
+          if (!['per_provider', 'shared'].includes(rawScope)) {
+            return res.status(400).json({ ok: false, error: 'Chế độ giới hạn lượt vượt link không hợp lệ.' });
+          }
+          patch.link4mQuotaScope = rawScope;
         }
         if (rawPatch.link4mRewardHours !== undefined) {
           const hrs = Number(rawPatch.link4mRewardHours);
@@ -2996,6 +3038,9 @@ function createAdminApi({
         }
         if (currentSettings.link4mSecretKey === '********' && !currentSettings.link4mSecretKeyCiphertext) {
           delete currentSettings.link4mSecretKey;
+        }
+        if (currentSettings.vuotnhanhApiToken === '********' && !currentSettings.vuotnhanhApiTokenCiphertext) {
+          delete currentSettings.vuotnhanhApiToken;
         }
 
         const encKey = registry?.encryptionKey || config?.encryptionKey;
@@ -3025,15 +3070,32 @@ function createAdminApi({
             patch.link4mSecretKeyCiphertext = rawSec ? encryptSecret(rawSec, encKey) : null;
           }
         }
+        let newVnApiToken = null;
+        if (rawPatch.vuotnhanhApiToken !== undefined) {
+          const rawVnTok = String(rawPatch.vuotnhanhApiToken || '').trim();
+          if (rawVnTok !== '********') {
+            if (rawVnTok && !encKey) {
+              return res.status(500).json({ ok: false, error: 'Chưa cấu hình MANAGER_ENCRYPTION_KEY để mã hóa Vượt Nhanh API token.' });
+            }
+            newVnApiToken = rawVnTok;
+            patch.hasVuotnhanhApiToken = Boolean(rawVnTok);
+            patch.vuotnhanhApiToken = rawVnTok ? '********' : '';
+            patch.vuotnhanhApiTokenCiphertext = rawVnTok ? encryptSecret(rawVnTok, encKey) : null;
+          }
+        }
 
         const existingTokCheck = newApiToken === null ? tryDecryptSystemSecret(currentSettings.link4mApiTokenCiphertext) : null;
         const existingSecCheck = newSecretKey === null ? tryDecryptSystemSecret(currentSettings.link4mSecretKeyCiphertext) : null;
+        const existingVnTokCheck = newVnApiToken === null ? tryDecryptSystemSecret(currentSettings.vuotnhanhApiTokenCiphertext) : null;
         const resolvedApiToken = newApiToken !== null
           ? newApiToken
           : (existingTokCheck?.ok ? existingTokCheck.value : null);
         const resolvedSecretKey = newSecretKey !== null
           ? newSecretKey
           : (existingSecCheck?.ok ? existingSecCheck.value : null);
+        const resolvedVnApiToken = newVnApiToken !== null
+          ? newVnApiToken
+          : (existingVnTokCheck?.ok ? existingVnTokCheck.value : null);
 
         const mergedSettings = {
           publicBaseUrl: config.publicBaseUrl || '',
@@ -3041,6 +3103,10 @@ function createAdminApi({
           link4mRewardEnabled: Boolean(config.link4mRewardEnabled),
           link4mMode: 'api',
           link4mUrl: '',
+          vuotnhanhRewardEnabled: Boolean(config.vuotnhanhRewardEnabled),
+          vuotnhanhMode: 'api',
+          vuotnhanhUrl: '',
+          link4mQuotaScope: 'per_provider',
           link4mRewardHours: Number(config.link4mRewardHours || 12),
           link4mDailyLimit: Number(config.link4mDailyLimit || 2),
           wispbyteEnabled: true,
@@ -3060,8 +3126,13 @@ function createAdminApi({
           mergedSettings.link4mSecretKeyCiphertext ||
           (mergedSettings.hasLink4mSecretKey !== false && config.link4mSecretKey)
         );
+        const effectiveHasVnApiToken = Boolean(
+          mergedSettings.vuotnhanhApiTokenCiphertext ||
+          (mergedSettings.hasVuotnhanhApiToken !== false && config.vuotnhanhApiToken)
+        );
         mergedSettings.link4mApiToken = effectiveHasApiToken ? '********' : '';
         mergedSettings.link4mSecretKey = effectiveHasSecretKey ? '********' : '';
+        mergedSettings.vuotnhanhApiToken = effectiveHasVnApiToken ? '********' : '';
 
         if (typeof store.setSetting === 'function') {
           await store.setSetting('system_settings', mergedSettings);
@@ -3080,6 +3151,11 @@ function createAdminApi({
           if (patch.publicBaseUrl !== undefined) rtPatch.publicBaseUrl = mergedSettings.publicBaseUrl;
           if (resolvedApiToken !== null) rtPatch.link4mApiToken = resolvedApiToken;
           if (resolvedSecretKey !== null) rtPatch.link4mSecretKey = resolvedSecretKey;
+          if (resolvedVnApiToken !== null) rtPatch.vuotnhanhApiToken = resolvedVnApiToken;
+          if (patch.link4mMode !== undefined) rtPatch.link4mMode = mergedSettings.link4mMode;
+          if (patch.link4mUrl !== undefined) rtPatch.link4mUrl = mergedSettings.link4mUrl;
+          if (patch.vuotnhanhMode !== undefined) rtPatch.vuotnhanhMode = mergedSettings.vuotnhanhMode;
+          if (patch.vuotnhanhUrl !== undefined) rtPatch.vuotnhanhUrl = mergedSettings.vuotnhanhUrl;
           if (Object.keys(rtPatch).length > 0) {
             await managerRuntimeSettings.update(rtPatch);
           }
@@ -3089,15 +3165,23 @@ function createAdminApi({
         if (link4mService) {
           if (typeof link4mService.configure === 'function' && (
             patch.link4mRewardEnabled !== undefined ||
+            patch.vuotnhanhRewardEnabled !== undefined ||
+            patch.link4mQuotaScope !== undefined ||
             patch.link4mRewardHours !== undefined ||
             patch.link4mDailyLimit !== undefined ||
             patch.link4mMode !== undefined ||
-            patch.link4mUrl !== undefined
+            patch.link4mUrl !== undefined ||
+            patch.vuotnhanhMode !== undefined ||
+            patch.vuotnhanhUrl !== undefined
           )) {
             await link4mService.configure({
               enabled: mergedSettings.link4mRewardEnabled,
               rewardHours: mergedSettings.link4mRewardHours,
-              dailyLimit: mergedSettings.link4mDailyLimit
+              dailyLimit: mergedSettings.link4mDailyLimit,
+              ...(patch.vuotnhanhRewardEnabled !== undefined ? { vuotnhanhEnabled: mergedSettings.vuotnhanhRewardEnabled } : {}),
+              ...(patch.link4mQuotaScope !== undefined ? { quotaScope: mergedSettings.link4mQuotaScope } : {}),
+              ...(patch.vuotnhanhMode !== undefined ? { vuotnhanhMode: mergedSettings.vuotnhanhMode } : {}),
+              ...(patch.vuotnhanhUrl !== undefined ? { vuotnhanhUrl: mergedSettings.vuotnhanhUrl } : {})
             });
           }
           const credUpdate = {
@@ -3105,8 +3189,13 @@ function createAdminApi({
             ...(patch.publicBaseUrl === '' ? { publicBaseUrl: '' } : {}),
             ...(mergedSettings.link4mMode !== undefined ? { link4mMode: mergedSettings.link4mMode } : {}),
             ...(mergedSettings.link4mUrl !== undefined ? { link4mUrl: mergedSettings.link4mUrl } : {}),
+            ...(mergedSettings.vuotnhanhMode !== undefined ? { vuotnhanhMode: mergedSettings.vuotnhanhMode } : {}),
+            ...(mergedSettings.vuotnhanhUrl !== undefined ? { vuotnhanhUrl: mergedSettings.vuotnhanhUrl } : {}),
+            ...(mergedSettings.vuotnhanhRewardEnabled !== undefined ? { vuotnhanhEnabled: mergedSettings.vuotnhanhRewardEnabled } : {}),
+            ...(mergedSettings.link4mQuotaScope !== undefined ? { quotaScope: mergedSettings.link4mQuotaScope } : {}),
             ...(resolvedApiToken !== null ? { link4mApiToken: resolvedApiToken } : {}),
-            ...(resolvedSecretKey !== null ? { link4mSecretKey: resolvedSecretKey } : {})
+            ...(resolvedSecretKey !== null ? { link4mSecretKey: resolvedSecretKey } : {}),
+            ...(resolvedVnApiToken !== null ? { vuotnhanhApiToken: resolvedVnApiToken } : {})
           };
           if (Object.keys(credUpdate).length > 0) {
             if (typeof link4mService.setRuntimeCredentials === 'function') {
@@ -3120,6 +3209,7 @@ function createAdminApi({
         const publicResponse = { ...mergedSettings };
         delete publicResponse.link4mApiTokenCiphertext;
         delete publicResponse.link4mSecretKeyCiphertext;
+        delete publicResponse.vuotnhanhApiTokenCiphertext;
 
         return res.json({
           ok: true,
@@ -3661,8 +3751,10 @@ function createAdminApi({
         return null;
       };
 
-      // Aggregate Link4M attempts
+      // Aggregate Shortlink attempts (Link4M + Vượt Nhanh)
       let totalCompleted = 0;
+      let link4mOnlyCompleted = 0;
+      let vuotnhanhCompleted = 0;
       let todayCompleted = 0;
       let rangeCompleted = 0;
       let rangeAttempts = 0;
@@ -3673,6 +3765,8 @@ function createAdminApi({
 
       for (const att of attempts) {
         if (!att) continue;
+        const attId = String(att.attempt_id || att.attemptId || '').trim();
+        const isVuotnhanh = attId.startsWith('vn_');
         const st = String(att.status || '').toLowerCase();
         const createdIso = att.created_at || att.createdAt || null;
         const rewardedIso = att.rewarded_at || att.rewardedAt || att.completed_at || att.completedAt || null;
@@ -3692,6 +3786,8 @@ function createAdminApi({
           expiredAttempts += 1;
         } else if (st === 'rewarded') {
           totalCompleted += 1;
+          if (isVuotnhanh) vuotnhanhCompleted += 1;
+          else link4mOnlyCompleted += 1;
           totalHoursGranted += hours;
           if (hours === 0) supportCompletions += 1;
           if (rewardedVn === todayKey) todayCompleted += 1;
@@ -3821,6 +3917,8 @@ function createAdminApi({
         summary: {
           link4m: {
             totalCompleted,
+            link4mOnlyCompleted,
+            vuotnhanhCompleted,
             todayCompleted,
             rangeCompleted,
             totalAttempts,

@@ -1189,7 +1189,7 @@ class SupabaseAdapter {
                 }
                 if (restored.systemSettings && typeof restored.systemSettings === 'object') {
                     const sys = { ...restored.systemSettings };
-                    for (const field of ['link4mApiToken', 'link4mSecretKey']) {
+                    for (const field of ['link4mApiToken', 'link4mSecretKey', 'vuotnhanhApiToken']) {
                         const stored = String(sys[field] || '');
                         if (stored && isStoredCredentialCiphertext(stored)) {
                             const plain = decryptUserPassword(stored);
@@ -1253,6 +1253,9 @@ class SupabaseAdapter {
                     : '',
                 link4mSecretKey: (payload.systemSettings.link4mSecretKey)
                     ? (isStoredCredentialCiphertext(String(payload.systemSettings.link4mSecretKey)) ? String(payload.systemSettings.link4mSecretKey) : encryptUserPassword(String(payload.systemSettings.link4mSecretKey)))
+                    : '',
+                vuotnhanhApiToken: (payload.systemSettings.vuotnhanhApiToken)
+                    ? (isStoredCredentialCiphertext(String(payload.systemSettings.vuotnhanhApiToken)) ? String(payload.systemSettings.vuotnhanhApiToken) : encryptUserPassword(String(payload.systemSettings.vuotnhanhApiToken)))
                     : ''
             } : {};
             const dataToSave = {
@@ -1338,7 +1341,7 @@ class SupabaseAdapter {
             }
             if (safePatch.systemSettings && typeof safePatch.systemSettings === 'object') {
                 const sys = { ...safePatch.systemSettings };
-                for (const field of ['link4mApiToken', 'link4mSecretKey']) {
+                for (const field of ['link4mApiToken', 'link4mSecretKey', 'vuotnhanhApiToken']) {
                     const val = String(sys[field] || '');
                     if (val && !isStoredCredentialCiphertext(val)) {
                         sys[field] = encryptUserPassword(val);

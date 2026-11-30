@@ -486,7 +486,9 @@ function createApp({
         req.path === '/api/auth/register' ||
         req.path === '/api/auth/verify-bot-access' ||
         req.path === '/api/rewards/link4m/return' ||
-        req.path === '/api/rewards/link4m/verify'
+        req.path === '/api/rewards/link4m/verify' ||
+        req.path === '/api/rewards/vuotnhanh/return' ||
+        req.path === '/api/rewards/vuotnhanh/verify'
       ) {
         return next();
       }
@@ -1022,6 +1024,7 @@ function createApp({
   });
   app.use('/api/manager', userRouter);
   app.use('/api/rewards/link4m', userRouter);
+  app.use('/api/rewards/vuotnhanh', userRouter);
   app.use('/api/public', userRouter);
   app.use('/api/user', userRouter);
   app.use('/api', userRouter);

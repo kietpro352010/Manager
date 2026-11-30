@@ -2431,10 +2431,17 @@ class SupabaseDashboardStore {
   // --------------------------------------------------------------------------
   // LINK4M ATTEMPTS (Full Backward & Forward Compatibility)
   // --------------------------------------------------------------------------
-  async findActiveLinkAttempt(userId, now = new Date()) {
-    const query = applyLinkUserFilter(this.client.from(LINK_ATTEMPTS).select('*'), userId);
-    const { data, error } = await query.eq('status', 'pending')
-      .gt('expires_at', now.toISOString()).order('created_at', { ascending: false }).limit(1).maybeSingle();
+  async findActiveLinkAttempt(userId, now = new Date(), opts = {}) {
+    let query = applyLinkUserFilter(this.client.from(LINK_ATTEMPTS).select('*'), userId)
+      .eq('status', 'pending')
+      .gt('expires_at', now.toISOString());
+    const provider = String(opts?.provider || '').trim().toLowerCase();
+    if (provider === 'vuotnhanh') {
+      query = query.like('attempt_id', 'vn_%');
+    } else if (provider === 'link4m') {
+      query = query.not('attempt_id', 'like', 'vn_%');
+    }
+    const { data, error } = await query.order('created_at', { ascending: false }).limit(1).maybeSingle();
     if (error && error.code !== 'PGRST116') throw error;
     return mapLinkFrom(data);
   }
@@ -2460,9 +2467,17 @@ class SupabaseDashboardStore {
     return mapLinkFrom(data);
   }
 
-  async countLinkRewards(userId, since) {
-    const query = applyLinkUserFilter(this.client.from(LINK_ATTEMPTS).select('attempt_id', { count: 'exact', head: true }), userId);
-    const { count, error } = await query.eq('status', 'rewarded').gte('rewarded_at', new Date(since).toISOString());
+  async countLinkRewards(userId, since, opts = {}) {
+    let query = applyLinkUserFilter(this.client.from(LINK_ATTEMPTS).select('attempt_id', { count: 'exact', head: true }), userId)
+      .eq('status', 'rewarded')
+      .gte('rewarded_at', new Date(since).toISOString());
+    const provider = String(opts?.provider || '').trim().toLowerCase();
+    if (provider === 'vuotnhanh') {
+      query = query.like('attempt_id', 'vn_%');
+    } else if (provider === 'link4m') {
+      query = query.not('attempt_id', 'like', 'vn_%');
+    }
+    const { count, error } = await query;
     if (error) throw error;
     return count || 0;
   }

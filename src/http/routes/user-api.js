@@ -2260,37 +2260,48 @@ function createUserApi({
 
   router.post(['/renew', '/redeem', '/keys/redeem', '/rental/redeem-key'], requireSession, handleKeyRedemption);
 
-  // 18. LINK4M REWARDS
-  router.get(['/rewards/link4m/status', '/status'], requireSession, async (req, res) => {
+  // 18. SHORTLINK REWARDS (Link4M + VuotNhanh)
+  function resolveRewardProvider(req) {
+    const explicit = String(req.body?.provider || req.query?.provider || '').trim().toLowerCase();
+    if (explicit === 'vuotnhanh' || explicit === 'link4m') return explicit;
+    const fullPath = `${req.baseUrl || ''}${req.path || ''}`.toLowerCase();
+    return fullPath.includes('/vuotnhanh') ? 'vuotnhanh' : 'link4m';
+  }
+
+  router.get(['/rewards/link4m/status', '/rewards/vuotnhanh/status', '/status'], requireSession, async (req, res) => {
     try {
       const requestOrigin = resolveRequestOrigin(req, config?.publicBaseUrl || DEFAULT_PUBLIC_MANAGER_URL);
-      const status = await link4mService.getDailyQuotaStatus(req.managerAuthSession.userId, { requestOrigin });
+      const provider = resolveRewardProvider(req);
+      const status = await link4mService.getDailyQuotaStatus(req.managerAuthSession.userId, { requestOrigin, provider });
       return res.json({ ok: true, ...status });
     } catch (error) {
-      logger?.error?.('Failed to get Link4M status', { error: error.message });
+      logger?.error?.('Failed to get shortlink reward status', { error: error.message });
       return res.status(500).json({ ok: false, error: 'Đã xảy ra lỗi hệ thống. Vui lòng thử lại sau.' });
     }
   });
 
-  router.post(['/rewards/link4m/start', '/start'], requireSession, async (req, res) => {
+  router.post(['/rewards/link4m/start', '/rewards/vuotnhanh/start', '/start'], requireSession, async (req, res) => {
     try {
       const clientIp = resolveClientIp(req) || '127.0.0.1';
       const returnOrigin = resolveRequestOrigin(req, config?.publicBaseUrl || DEFAULT_PUBLIC_MANAGER_URL);
-      const result = await link4mService.createLinkAttempt(req.managerAuthSession.userId, clientIp, { returnOrigin });
+      const provider = resolveRewardProvider(req);
+      const result = await link4mService.createLinkAttempt(req.managerAuthSession.userId, clientIp, { returnOrigin, provider });
       return res.json(result);
     } catch (error) {
       return res.status(400).json({ ok: false, error: error.message });
     }
   });
 
-  router.get(['/rewards/link4m/return', '/return'], async (req, res) => {
+  router.get(['/rewards/link4m/return', '/rewards/vuotnhanh/return', '/return'], async (req, res) => {
     try {
       const { token, attempt } = req.query;
       const rawToken = String(token || '');
       const rawAttempt = String(attempt || '');
+      const provider = rawAttempt.startsWith('vn_') ? 'vuotnhanh' : resolveRewardProvider(req);
+      const verifyUrl = provider === 'vuotnhanh' ? '/api/rewards/vuotnhanh/verify' : '/api/rewards/link4m/verify';
       const encodedToken = encodeURIComponent(rawToken);
       const encodedAttempt = encodeURIComponent(rawAttempt);
-      const safeDataJson = JSON.stringify({ token: rawToken, attemptId: rawAttempt })
+      const safeDataJson = JSON.stringify({ token: rawToken, attemptId: rawAttempt, verifyUrl })
         .replace(/</g, '\\u003c')
         .replace(/>/g, '\\u003e')
         .replace(/&/g, '\\u0026');
@@ -2309,11 +2320,11 @@ function createUserApi({
           <script id="link4m-init" type="application/json">${safeDataJson}</script>
           <script>
             (function() {
-              const payload = JSON.parse(document.getElementById('link4m-init').textContent || '{}');
-              fetch('/api/rewards/link4m/verify', {
+              const initData = JSON.parse(document.getElementById('link4m-init').textContent || '{}');
+              fetch(initData.verifyUrl || '/api/rewards/link4m/verify', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
+                body: JSON.stringify({ token: initData.token, attemptId: initData.attemptId })
               }).then(r => r.json()).then(data => {
                 if (data.ok) {
                   if (data.permanent || data.supportAdmin) {
@@ -2335,12 +2346,12 @@ function createUserApi({
         </html>
       `);
     } catch (error) {
-      logger?.error?.('Failed to render Link4M return page', { error: error.message });
+      logger?.error?.('Failed to render shortlink return page', { error: error.message });
       return res.status(500).send('Đã xảy ra lỗi hệ thống khi xử lý xác nhận.');
     }
   });
 
-  router.post(['/rewards/link4m/verify', '/verify'], async (req, res) => {
+  router.post(['/rewards/link4m/verify', '/rewards/vuotnhanh/verify', '/verify'], async (req, res) => {
     try {
       const clientIp = resolveClientIp(req) || '127.0.0.1';
       if (!checkVerifyRateLimit(clientIp)) {
@@ -2387,7 +2398,9 @@ function createUserApi({
         });
       }
 
-      const result = await link4mService.verifyAndClaimReward(token, attemptId);
+      const fullPath = `${req.baseUrl || ''}${req.path || ''}`.toLowerCase();
+      const expectedProvider = fullPath.includes('/vuotnhanh') ? 'vuotnhanh' : '';
+      const result = await link4mService.verifyAndClaimReward(token, attemptId, expectedProvider ? { expectedProvider } : {});
       if (req.managerAuthSession?.userId && typeof invalidateUserSessions === 'function') {
         req.managerAuthSession._authVerifiedAt = 0;
       }

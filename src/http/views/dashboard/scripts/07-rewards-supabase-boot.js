@@ -1,66 +1,154 @@
-// --- CLIENT-SIDE LINK4M REWARD & ADMIN SETTINGS CONTROLLER ---
+// --- CLIENT-SIDE SHORTLINK REWARD (LINK4M + VƯỢT NHANH) & ADMIN SETTINGS ---
 var link4mCooldownTimer = null;
 var link4mCooldownEnd = 0;
+
+var SHORTLINK_PROVIDERS = {
+  link4m: {
+    label: 'Link4M',
+    btnId: 'btnUserLink4mReward',
+    expBtnId: 'btnExpiredLink4mReward',
+    badgeId: 'link4mUsageBadge',
+    expBadgeId: 'expiredLink4mUsageBadge',
+    startPath: '/api/rewards/link4m/start',
+    icon: '⚡',
+    badgeBg: 'rgba(56,189,248,0.25)'
+  },
+  vuotnhanh: {
+    label: 'Vượt Nhanh',
+    btnId: 'btnUserVuotnhanhReward',
+    expBtnId: 'btnExpiredVuotnhanhReward',
+    badgeId: 'vuotnhanhUsageBadge',
+    expBadgeId: 'expiredVuotnhanhUsageBadge',
+    startPath: '/api/rewards/vuotnhanh/start',
+    icon: '🚀',
+    badgeBg: 'rgba(16,185,129,0.28)'
+  }
+};
+
+function _formatShortlinkCooldownTime(remainingMs) {
+  var totalSec = Math.ceil(remainingMs / 1000);
+  var h = Math.floor(totalSec / 3600);
+  var m = Math.floor((totalSec % 3600) / 60);
+  var s = totalSec % 60;
+  if (h > 0) return h + 'h ' + (m < 10 ? '0' : '') + m + 'm ' + (s < 10 ? '0' : '') + s + 's';
+  if (m > 0) return m + 'm ' + (s < 10 ? '0' : '') + s + 's';
+  return s + 's';
+}
+
+function _applyShortlinkBtnDisabled(el, disabled) {
+  if (!el) return;
+  el.disabled = Boolean(disabled);
+  el.style.opacity = disabled ? '0.55' : '1';
+  el.style.filter = disabled ? 'grayscale(35%)' : 'none';
+  el.style.cursor = disabled ? 'not-allowed' : 'pointer';
+  el.style.pointerEvents = disabled ? 'none' : 'auto';
+}
+
+function _renderShortlinkProviderButtons(providerId, pData, sharedCfg, timeStr) {
+  var meta = SHORTLINK_PROVIDERS[providerId];
+  if (!meta) return;
+  var btn = document.getElementById(meta.btnId);
+  var expBtn = document.getElementById(meta.expBtnId);
+  if (!pData || !pData.enabled) {
+    if (btn) btn.style.display = 'none';
+    if (expBtn) expBtn.style.display = 'none';
+    return;
+  }
+  if (btn) btn.style.display = 'inline-flex';
+  if (expBtn) expBtn.style.display = 'inline-flex';
+
+  var usedTodayCount = Number(pData.todayCount ?? pData.usedToday ?? 0) || 0;
+  var dailyLimitVal = Number(sharedCfg.dailyLimit || 2) || 2;
+  var remainingVal = pData.remainingAttempts !== undefined
+    ? Number(pData.remainingAttempts)
+    : (pData.remainingToday !== undefined ? Number(pData.remainingToday) : Math.max(0, dailyLimitVal - usedTodayCount));
+  var countText = usedTodayCount + '/' + dailyLimitVal + ' lượt';
+
+  if (usedTodayCount >= dailyLimitVal || (Number.isFinite(remainingVal) && remainingVal <= 0)) {
+    var maxLabel = '<span>✅</span> ' + meta.label + ' (' + (usedTodayCount || dailyLimitVal) + '/' + dailyLimitVal + ')';
+    _applyShortlinkBtnDisabled(btn, true);
+    if (btn) {
+      btn.innerHTML = maxLabel;
+      btn.title = 'Bạn đã dùng hết ' + countText + ' của ' + meta.label + ' hôm nay. Làm mới lúc 00:00 VN.';
+    }
+    _applyShortlinkBtnDisabled(expBtn, true);
+    if (expBtn) {
+      expBtn.innerHTML = maxLabel;
+      expBtn.title = 'Bạn đã dùng hết lượt vượt link hôm nay.';
+    }
+    return;
+  }
+
+  if (timeStr) {
+    var waitLabel = '<span>⏳</span> ' + meta.label + ' sau ' + timeStr;
+    var tip = 'Vui lòng chờ khoảng cách 5 giây giữa 2 lần vượt link. Còn lại: ' + timeStr;
+    _applyShortlinkBtnDisabled(btn, true);
+    if (btn) {
+      btn.innerHTML = waitLabel + ' <span id="' + meta.badgeId + '" style="font-size:11px;background:rgba(0,0,0,0.35);padding:2px 6px;border-radius:4px;color:#cbd5e1;margin-left:4px;">' + countText + '</span>';
+      btn.title = tip;
+    }
+    _applyShortlinkBtnDisabled(expBtn, true);
+    if (expBtn) {
+      expBtn.innerHTML = waitLabel + ' <span id="' + meta.expBadgeId + '" style="font-size:11px;background:rgba(0,0,0,0.35);padding:2px 6px;border-radius:4px;margin-left:4px;">' + countText + '</span>';
+      expBtn.title = tip;
+    }
+    return;
+  }
+
+  var isPermanentUser = Boolean(sharedCfg.isPermanent);
+  var rewardHoursVal = Number(sharedCfg.rewardHours || 12) || 12;
+  _applyShortlinkBtnDisabled(btn, false);
+  if (btn) {
+    if (isPermanentUser) {
+      btn.innerHTML = '<span>❤️</span> ' + meta.label + ' ủng hộ Admin <span id="' + meta.badgeId + '" style="font-size:11px;background:' + meta.badgeBg + ';padding:2px 6px;border-radius:4px;color:#fff;">' + countText + '</span>';
+      btn.title = 'Tài khoản VIP Vĩnh Viễn không cộng thêm thời gian — vượt link ' + meta.label + ' để ủng hộ Admin (' + countText + ')';
+    } else {
+      btn.innerHTML = '<span>' + meta.icon + '</span> ' + meta.label + ' +' + rewardHoursVal + 'h <span id="' + meta.badgeId + '" style="font-size:11px;background:' + meta.badgeBg + ';padding:2px 6px;border-radius:4px;color:#fff;">' + countText + '</span>';
+      btn.title = 'Vượt link ' + meta.label + ' nhận thêm ' + rewardHoursVal + 'h thời gian sử dụng bot (' + countText + ')';
+    }
+  }
+  _applyShortlinkBtnDisabled(expBtn, false);
+  if (expBtn) {
+    expBtn.innerHTML = '<span>' + meta.icon + '</span> ' + meta.label + ' +' + rewardHoursVal + 'h hồi sinh <span id="' + meta.expBadgeId + '" style="font-size:11px;background:rgba(0,0,0,0.35);padding:2px 6px;border-radius:4px;margin-left:4px;">' + countText + '</span>';
+    expBtn.title = 'Vượt link ' + meta.label + ' nhận thêm ' + rewardHoursVal + 'h thời gian sử dụng bot (' + countText + ')';
+  }
+}
 
 async function loadLink4mStatus() {
   try {
     const res = await requestJson('/api/rewards/link4m/status');
     if (!res.ok) return;
-    const data = res.data;
-    const badge = document.getElementById('link4mUsageBadge');
-    const expiredBadge = document.getElementById('expiredLink4mUsageBadge');
-    const btn = document.getElementById('btnUserLink4mReward');
-    const expBtn = document.getElementById('btnExpiredLink4mReward');
-
-    if (!data.enabled) {
-      if (btn) btn.style.display = 'none';
-      if (expBtn) expBtn.style.display = 'none';
-      return;
-    }
-
-    if (btn) btn.style.display = 'inline-flex';
-    if (expBtn) expBtn.style.display = 'inline-flex';
-
+    const data = res.data || {};
     if (link4mCooldownTimer) {
       clearInterval(link4mCooldownTimer);
       link4mCooldownTimer = null;
     }
 
-    const usedTodayCount = Number(data.todayCount ?? data.usedToday ?? 0) || 0;
-    const dailyLimitVal = Number(data.dailyLimit || 2) || 2;
-    const remainingVal = data.remainingAttempts !== undefined
-      ? Number(data.remainingAttempts)
-      : (data.remainingToday !== undefined ? Number(data.remainingToday) : Math.max(0, dailyLimitVal - usedTodayCount));
-    const countText = usedTodayCount + '/' + dailyLimitVal + ' lượt';
-
-    // 1. Trường hợp đã vượt đủ 2/2 lần hôm nay
-    if (usedTodayCount >= dailyLimitVal || (Number.isFinite(remainingVal) && remainingVal <= 0)) {
-      var maxLabel = '<span>✅</span> Đã đạt giới hạn (' + (usedTodayCount || dailyLimitVal) + '/' + dailyLimitVal + ')';
-      if (btn) {
-        btn.disabled = true;
-        btn.style.opacity = '0.55';
-        btn.style.filter = 'grayscale(35%)';
-        btn.style.cursor = 'not-allowed';
-        btn.style.pointerEvents = 'none';
-        btn.innerHTML = maxLabel;
-        btn.title = 'Bạn đã dùng hết ' + (data.dailyLimit || 2) + '/' + (data.dailyLimit || 2) + ' lượt vượt link hôm nay. Làm mới lúc 00:00 VN.';
+    const providers = data.providers || {
+      link4m: {
+        enabled: data.enabled === true,
+        todayCount: data.todayCount ?? data.usedToday ?? 0,
+        remainingAttempts: data.remainingAttempts ?? data.remainingToday
+      },
+      vuotnhanh: {
+        enabled: data.vuotnhanhEnabled === true,
+        todayCount: 0,
+        remainingAttempts: data.dailyLimit || 2
       }
-      if (expBtn) {
-        expBtn.disabled = true;
-        expBtn.style.opacity = '0.55';
-        expBtn.style.cursor = 'not-allowed';
-        expBtn.style.pointerEvents = 'none';
-        expBtn.innerHTML = maxLabel;
-        expBtn.title = 'Bạn đã dùng hết lượt vượt link hôm nay.';
-      }
-      return;
-    }
+    };
+    const sharedCfg = {
+      dailyLimit: Number(data.dailyLimit || 2) || 2,
+      rewardHours: Number(data.rewardHours || 12) || 12,
+      isPermanent: Boolean(
+        data.isPermanent ||
+        data.supportMode ||
+        (typeof currentUser !== 'undefined' && currentUser?.isPermanent === true)
+      )
+    };
 
-    // 2. Trường hợp đang trong thời gian Cooldown (5 giây)
     var cooldownMs = Number(data.cooldownRemainingMs) || 0;
     if (cooldownMs > 0) {
       link4mCooldownEnd = Date.now() + cooldownMs;
-
       var renderCooldown = function() {
         var remaining = Math.max(0, link4mCooldownEnd - Date.now());
         if (remaining <= 0) {
@@ -71,84 +159,24 @@ async function loadLink4mStatus() {
           void loadLink4mStatus();
           return;
         }
-
-        var totalSec = Math.ceil(remaining / 1000);
-        var h = Math.floor(totalSec / 3600);
-        var m = Math.floor((totalSec % 3600) / 60);
-        var s = totalSec % 60;
-        var timeStr = '';
-        if (h > 0) {
-          timeStr = h + 'h ' + (m < 10 ? '0' : '') + m + 'm ' + (s < 10 ? '0' : '') + s + 's';
-        } else if (m > 0) {
-          timeStr = m + 'm ' + (s < 10 ? '0' : '') + s + 's';
-        } else {
-          timeStr = s + 's';
-        }
-
-        var label = '<span>⏳</span> Khả dụng lại sau ' + timeStr;
-        var tip = 'Vui lòng chờ khoảng cách 5 giây giữa 2 lần vượt link. Còn lại: ' + timeStr;
-
-        if (btn) {
-          btn.disabled = true;
-          btn.style.opacity = '0.55';
-          btn.style.filter = 'grayscale(35%)';
-          btn.style.cursor = 'not-allowed';
-          btn.style.pointerEvents = 'none';
-          btn.innerHTML = label + ' <span id="link4mUsageBadge" style="font-size:11px;background:rgba(0,0,0,0.35);padding:2px 6px;border-radius:4px;color:#cbd5e1;margin-left:4px;">' + countText + '</span>';
-          btn.title = tip;
-        }
-        if (expBtn) {
-          expBtn.disabled = true;
-          expBtn.style.opacity = '0.55';
-          expBtn.style.cursor = 'not-allowed';
-          expBtn.style.pointerEvents = 'none';
-          expBtn.innerHTML = label + ' <span id="expiredLink4mUsageBadge" style="font-size:11px;background:rgba(0,0,0,0.35);padding:2px 6px;border-radius:4px;margin-left:4px;">' + countText + '</span>';
-          expBtn.title = tip;
-        }
+        var tStr = _formatShortlinkCooldownTime(remaining);
+        _renderShortlinkProviderButtons('link4m', providers.link4m, sharedCfg, tStr);
+        _renderShortlinkProviderButtons('vuotnhanh', providers.vuotnhanh, sharedCfg, tStr);
       };
-
       renderCooldown();
       link4mCooldownTimer = setInterval(renderCooldown, cooldownMs <= 15000 ? 250 : 1000);
       return;
     }
 
-    // 3. Trường hợp sẵn sàng vượt link (Nút sáng bình thường, click được)
-    const isPermanentUser = Boolean(
-      data.isPermanent ||
-      data.supportMode ||
-      (typeof currentUser !== 'undefined' && currentUser?.isPermanent === true)
-    );
-    const rewardHoursVal = Number(data.rewardHours || 12) || 12;
-    if (btn) {
-      btn.disabled = false;
-      btn.style.opacity = '1';
-      btn.style.filter = 'none';
-      btn.style.cursor = 'pointer';
-      btn.style.pointerEvents = 'auto';
-      if (isPermanentUser) {
-        btn.innerHTML = '<span>❤️</span> Vượt link ủng hộ Admin <span id="link4mUsageBadge" style="font-size:11px;background:rgba(56,189,248,0.25);padding:2px 6px;border-radius:4px;color:#fff;">' + countText + '</span>';
-        btn.title = 'Tài khoản VIP Vĩnh Viễn không cộng thêm thời gian — vượt link để ủng hộ Admin (' + countText + ')';
-      } else {
-        btn.innerHTML = '<span>⚡</span> Vượt link +' + rewardHoursVal + 'h <span id="link4mUsageBadge" style="font-size:11px;background:rgba(56,189,248,0.25);padding:2px 6px;border-radius:4px;color:#fff;">' + countText + '</span>';
-        btn.title = 'Vượt link nhận thêm ' + rewardHoursVal + 'h thời gian sử dụng bot (' + countText + ')';
-      }
-    }
-    if (expBtn) {
-      expBtn.disabled = false;
-      expBtn.style.opacity = '1';
-      expBtn.style.filter = 'none';
-      expBtn.style.cursor = 'pointer';
-      expBtn.style.pointerEvents = 'auto';
-      expBtn.innerHTML = '<span>⚡</span> Vượt link +12h hồi sinh tài khoản <span id="expiredLink4mUsageBadge" style="font-size:11px;background:rgba(0,0,0,0.35);padding:2px 6px;border-radius:4px;margin-left:4px;">' + countText + '</span>';
-      expBtn.title = 'Vượt link nhận thêm 12h thời gian sử dụng bot (' + countText + ')';
-    }
+    _renderShortlinkProviderButtons('link4m', providers.link4m, sharedCfg, '');
+    _renderShortlinkProviderButtons('vuotnhanh', providers.vuotnhanh, sharedCfg, '');
   } catch (_) {}
 }
 
-async function startLink4mReward(btn) {
-  if (btn && (btn.disabled || btn.style.pointerEvents === 'none')) {
-    return;
-  }
+async function startLink4mReward(btn, provider) {
+  if (btn && (btn.disabled || btn.style.pointerEvents === 'none')) return;
+  const prov = provider === 'vuotnhanh' ? 'vuotnhanh' : 'link4m';
+  const meta = SHORTLINK_PROVIDERS[prov];
 
   if (btn) {
     btn.disabled = true;
@@ -157,7 +185,7 @@ async function startLink4mReward(btn) {
   }
 
   try {
-    const res = await requestJson('/api/rewards/link4m/start', { method: 'POST', body: {} });
+    const res = await requestJson(meta.startPath, { method: 'POST', body: { provider: prov } });
     const targetRedirectUrl = res.data?.redirectUrl || res.data?.providerUrl || '';
     if (!res.ok || !targetRedirectUrl) {
       showToast(res.data?.error || res.data?.message || 'Không thể tạo liên kết vượt link.');
@@ -165,7 +193,7 @@ async function startLink4mReward(btn) {
       return;
     }
 
-    showToast('Đang chuyển hướng tới trang vượt link...');
+    showToast('Đang chuyển hướng tới ' + meta.label + '...');
     setTimeout(function() {
       window.location.href = targetRedirectUrl;
     }, 400);
@@ -175,24 +203,27 @@ async function startLink4mReward(btn) {
   }
 }
 
-// Admin Link4M settings
+function _setAdminToggleBadge(badgeId, isEnabled) {
+  const badge = document.getElementById(badgeId);
+  if (badge) {
+    badge.textContent = isEnabled ? 'BẬT' : 'TẮT';
+    badge.style.color = isEnabled ? '#4ade80' : '#f87171';
+  }
+}
+
 async function loadLink4mAdminSetting() {
   try {
     const res = await requestJson('/api/manager/settings/system');
     if (res.ok && res.data?.settings) {
       const s = res.data.settings;
-      const isEnabled = s.link4mRewardEnabled === true;
-      const badge = document.getElementById('link4mStatusBadge');
-      if (badge) {
-        badge.textContent = isEnabled ? 'BẬT' : 'TẮT';
-        badge.style.color = isEnabled ? '#4ade80' : '#f87171';
-      }
+      _setAdminToggleBadge('link4mStatusBadge', s.link4mRewardEnabled === true);
+      _setAdminToggleBadge('vuotnhanhStatusBadge', s.vuotnhanhRewardEnabled === true);
     }
   } catch (_) {}
 }
 
-async function toggleLink4mSetting() {
-  const badge = document.getElementById('link4mStatusBadge');
+async function _toggleShortlinkProvider(badgeId, settingKey, label) {
+  const badge = document.getElementById(badgeId);
   const currentEnabled = badge ? badge.textContent.trim() === 'BẬT' : false;
   const newEnabled = !currentEnabled;
 
@@ -200,14 +231,11 @@ async function toggleLink4mSetting() {
     const res = await requestJson('/api/manager/settings/system', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: { link4mRewardEnabled: newEnabled }
+      body: { [settingKey]: newEnabled }
     });
     if (res.ok) {
-      if (badge) {
-        badge.textContent = newEnabled ? 'BẬT' : 'TẮT';
-        badge.style.color = newEnabled ? '#4ade80' : '#f87171';
-      }
-      showToast('Đã ' + (newEnabled ? 'BẬT' : 'TẮT') + ' tính năng Vượt Link +12h!');
+      _setAdminToggleBadge(badgeId, newEnabled);
+      showToast('Đã ' + (newEnabled ? 'BẬT' : 'TẮT') + ' tính năng ' + label + '!');
       void loadLink4mStatus();
     } else {
       showToast('Lỗi cập nhật: ' + (res.data?.error || ''));
@@ -217,36 +245,48 @@ async function toggleLink4mSetting() {
   }
 }
 
+async function toggleLink4mSetting() {
+  return _toggleShortlinkProvider('link4mStatusBadge', 'link4mRewardEnabled', 'Link4M');
+}
+
+async function toggleVuotnhanhSetting() {
+  return _toggleShortlinkProvider('vuotnhanhStatusBadge', 'vuotnhanhRewardEnabled', 'Vượt Nhanh');
+}
+
 var savingLink4mConfig = false;
 
 async function openLink4mConfigModal() {
   try {
     const res = await requestJson('/api/manager/settings/system');
     if (!res.ok || !res.data?.settings) {
-      showToast(res.data?.error || 'Không thể tải cấu hình Link4M từ máy chủ, vui lòng thử lại.');
+      showToast(res.data?.error || 'Không thể tải cấu hình vượt link từ máy chủ, vui lòng thử lại.');
       return;
     }
     const s = res.data.settings;
-    const enabledCb = document.getElementById('link4mModalEnabled');
-    if (enabledCb) enabledCb.checked = s.link4mRewardEnabled === true;
-    const modeSel = document.getElementById('link4mModalMode');
-    if (modeSel) modeSel.value = s.link4mMode || 'api';
-    const urlInp = document.getElementById('link4mModalUrl');
-    if (urlInp) urlInp.value = s.link4mUrl || '';
-    const apiTokenInp = document.getElementById('link4mModalApiToken');
-    if (apiTokenInp) apiTokenInp.value = s.link4mApiToken || '';
-    const hoursInp = document.getElementById('link4mModalHours');
-    if (hoursInp) hoursInp.value = s.link4mRewardHours || 12;
-    const limitInp = document.getElementById('link4mModalDailyLimit');
-    if (limitInp) limitInp.value = s.link4mDailyLimit || 2;
-    const secretInp = document.getElementById('link4mModalSecretKey');
-    if (secretInp) secretInp.value = s.link4mSecretKey || '';
+    const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+    const setChecked = (id, val) => { const el = document.getElementById(id); if (el) el.checked = Boolean(val); };
+
+    setChecked('link4mModalEnabled', s.link4mRewardEnabled === true);
+    setVal('link4mModalMode', s.link4mMode || 'api');
+    setVal('link4mModalUrl', s.link4mUrl || '');
+    setVal('link4mModalApiToken', s.link4mApiToken || '');
+
+    setChecked('vuotnhanhModalEnabled', s.vuotnhanhRewardEnabled === true);
+    setVal('vuotnhanhModalMode', s.vuotnhanhMode || 'api');
+    setVal('vuotnhanhModalUrl', s.vuotnhanhUrl || '');
+    setVal('vuotnhanhModalApiToken', s.vuotnhanhApiToken || '');
+
+    setVal('link4mModalHours', s.link4mRewardHours || 12);
+    setVal('link4mModalDailyLimit', s.link4mDailyLimit || 2);
+    setVal('link4mModalQuotaScope', s.link4mQuotaScope || 'per_provider');
+    setVal('link4mModalSecretKey', s.link4mSecretKey || '');
+
     updateLink4mModalFields();
-    if (s.link4mTokenDecryptionFailed) {
-      showToast('Không thể giải mã API Token Link4M cũ, vui lòng nhập lại API Token và bấm Lưu.');
+    if (s.link4mTokenDecryptionFailed || s.vuotnhanhTokenDecryptionFailed) {
+      showToast('Không thể giải mã API Token cũ, vui lòng nhập lại API Token và bấm Lưu.');
     }
   } catch (err) {
-    showToast('Không thể tải cấu hình Link4M: ' + (err?.message || 'Lỗi kết nối'));
+    showToast('Không thể tải cấu hình vượt link: ' + (err?.message || 'Lỗi kết nối'));
     return;
   }
   const modal = document.getElementById('link4mSettingsModal');
@@ -259,11 +299,15 @@ function closeLink4mConfigModal() {
 }
 
 function updateLink4mModalFields() {
-  const mode = document.getElementById('link4mModalMode')?.value || 'api';
-  const customGrp = document.getElementById('link4mCustomUrlGroup');
-  const apiGrp = document.getElementById('link4mApiTokenGroup');
-  if (customGrp) customGrp.style.display = mode === 'custom_url' ? 'block' : 'none';
-  if (apiGrp) apiGrp.style.display = mode === 'api' ? 'block' : 'none';
+  const syncModeGroup = (modeId, customId, apiId) => {
+    const mode = document.getElementById(modeId)?.value || 'api';
+    const customGrp = document.getElementById(customId);
+    const apiGrp = document.getElementById(apiId);
+    if (customGrp) customGrp.style.display = mode === 'custom_url' ? 'block' : 'none';
+    if (apiGrp) apiGrp.style.display = mode === 'api' ? 'block' : 'none';
+  };
+  syncModeGroup('link4mModalMode', 'link4mCustomUrlGroup', 'link4mApiTokenGroup');
+  syncModeGroup('vuotnhanhModalMode', 'vuotnhanhCustomUrlGroup', 'vuotnhanhApiTokenGroup');
 }
 
 async function saveLink4mConfigModal() {
@@ -272,8 +316,15 @@ async function saveLink4mConfigModal() {
   const mode = document.getElementById('link4mModalMode')?.value || 'api';
   const url = document.getElementById('link4mModalUrl')?.value || '';
   const apiToken = document.getElementById('link4mModalApiToken')?.value || '';
+
+  const vnEnabled = document.getElementById('vuotnhanhModalEnabled')?.checked === true;
+  const vnMode = document.getElementById('vuotnhanhModalMode')?.value || 'api';
+  const vnUrl = document.getElementById('vuotnhanhModalUrl')?.value || '';
+  const vnApiToken = document.getElementById('vuotnhanhModalApiToken')?.value || '';
+
   const hours = parseInt(document.getElementById('link4mModalHours')?.value, 10) || 12;
   const dailyLimit = parseInt(document.getElementById('link4mModalDailyLimit')?.value, 10) || 2;
+  const quotaScope = document.getElementById('link4mModalQuotaScope')?.value || 'per_provider';
   const secretKey = document.getElementById('link4mModalSecretKey')?.value || '';
 
   if (enabled && mode === 'api' && !apiToken.trim()) {
@@ -282,6 +333,14 @@ async function saveLink4mConfigModal() {
   }
   if (enabled && mode === 'custom_url' && !url.trim()) {
     showToast('Vui lòng nhập đường dẫn Link4M cố định khi bật chế độ Link cố định!');
+    return;
+  }
+  if (vnEnabled && vnMode === 'api' && !vnApiToken.trim()) {
+    showToast('Vui lòng nhập Vượt Nhanh API Token khi bật chế độ API!');
+    return;
+  }
+  if (vnEnabled && vnMode === 'custom_url' && !vnUrl.trim()) {
+    showToast('Vui lòng nhập đường dẫn Vượt Nhanh cố định khi bật chế độ Link cố định!');
     return;
   }
 
@@ -295,13 +354,18 @@ async function saveLink4mConfigModal() {
         link4mMode: mode,
         link4mUrl: url,
         link4mApiToken: apiToken,
+        vuotnhanhRewardEnabled: vnEnabled,
+        vuotnhanhMode: vnMode,
+        vuotnhanhUrl: vnUrl,
+        vuotnhanhApiToken: vnApiToken,
         link4mRewardHours: hours,
         link4mDailyLimit: dailyLimit,
+        link4mQuotaScope: quotaScope,
         link4mSecretKey: secretKey
       }
     });
     if (res.ok) {
-      showToast('Đã lưu cấu hình Link4M thành công!');
+      showToast('Đã lưu cấu hình Vượt Link thành công!');
       closeLink4mConfigModal();
       void loadLink4mAdminSetting();
       void loadLink4mStatus();

@@ -1803,6 +1803,8 @@ DECLARE
   v_expires_at timestamptz := v_now + interval '15 minutes';
   v_limit integer := GREATEST(1, LEAST(10, COALESCE(p_daily_limit, 2)));
   v_hours integer := GREATEST(1, LEAST(48, COALESCE(p_reward_hours, 12)));
+  v_is_vuotnhanh boolean := (left(COALESCE(btrim(p_attempt_id), ''), 3) = 'vn_');
+  v_quota_scope text := 'per_provider';
 BEGIN
   IF p_attempt_id IS NULL OR btrim(p_attempt_id) = '' OR
      p_token_hash IS NULL OR btrim(p_token_hash) = '' OR
@@ -1831,13 +1833,14 @@ BEGIN
 
   v_resolved_username := lower(btrim(v_user.username));
 
-  -- 2. Lock manager_link4m_attempts second; reuse ONLY attempts that have a persisted provider_short_url
+  -- 2. Lock manager_link4m_attempts second; reuse ONLY attempts that have a persisted provider_short_url for the same provider
   SELECT * INTO v_active_attempt
   FROM public.manager_link4m_attempts
   WHERE lower(btrim(username)) IN (v_resolved_username, v_username)
     AND status = 'pending'
     AND expires_at > v_now
     AND NULLIF(btrim(COALESCE(provider_short_url, '')), '') IS NOT NULL
+    AND (left(COALESCE(attempt_id, ''), 3) = 'vn_') = v_is_vuotnhanh
   ORDER BY created_at DESC
   LIMIT 1
   FOR UPDATE;
@@ -1870,11 +1873,22 @@ BEGIN
     );
   END IF;
 
+  SELECT lower(COALESCE(NULLIF(btrim(value->>'quotaScope'), ''), 'per_provider'))
+  INTO v_quota_scope
+  FROM public.manager_settings
+  WHERE key = 'link4m_runtime'
+  LIMIT 1;
+  v_quota_scope := CASE WHEN COALESCE(v_quota_scope, '') = 'shared' THEN 'shared' ELSE 'per_provider' END;
+
   SELECT count(*) INTO v_today_count
   FROM public.manager_link4m_attempts
   WHERE lower(btrim(username)) IN (v_resolved_username, v_username)
     AND vietnam_date = v_vn_date
-    AND status = 'rewarded';
+    AND status = 'rewarded'
+    AND (
+      v_quota_scope = 'shared'
+      OR (left(COALESCE(attempt_id, ''), 3) = 'vn_') = v_is_vuotnhanh
+    );
 
   IF v_today_count >= v_limit THEN
     RETURN jsonb_build_object(
@@ -1935,6 +1949,8 @@ DECLARE
   v_new_revision bigint;
   v_reward_hours integer;
   v_reward_interval interval;
+  v_is_vuotnhanh boolean := (left(COALESCE(btrim(p_attempt_id), ''), 3) = 'vn_');
+  v_quota_scope text := 'per_provider';
 BEGIN
   IF p_attempt_id IS NULL OR btrim(p_attempt_id) = '' OR
      p_token_hash IS NULL OR btrim(p_token_hash) = '' OR
@@ -2036,18 +2052,24 @@ BEGIN
     );
   END IF;
 
-  SELECT GREATEST(1, LEAST(10, COALESCE((value->>'dailyLimit')::integer, 2)))
-  INTO v_daily_limit
+  SELECT GREATEST(1, LEAST(10, COALESCE((value->>'dailyLimit')::integer, 2))),
+         lower(COALESCE(NULLIF(btrim(value->>'quotaScope'), ''), 'per_provider'))
+  INTO v_daily_limit, v_quota_scope
   FROM public.manager_settings
   WHERE key = 'link4m_runtime'
   LIMIT 1;
   v_daily_limit := COALESCE(v_daily_limit, 2);
+  v_quota_scope := CASE WHEN COALESCE(v_quota_scope, '') = 'shared' THEN 'shared' ELSE 'per_provider' END;
 
   SELECT count(*) INTO v_today_count
   FROM public.manager_link4m_attempts
   WHERE lower(btrim(username)) IN (v_resolved_username, v_username)
     AND vietnam_date = v_vn_date
-    AND status = 'rewarded';
+    AND status = 'rewarded'
+    AND (
+      v_quota_scope = 'shared'
+      OR (left(COALESCE(attempt_id, ''), 3) = 'vn_') = v_is_vuotnhanh
+    );
 
   IF v_today_count >= v_daily_limit THEN
     RETURN jsonb_build_object(
@@ -3721,6 +3743,8 @@ DECLARE
   v_user public.manager_users;
   v_worker_json jsonb := to_jsonb(COALESCE(p_worker_ids, ARRAY[]::text[]));
   v_worker_count integer := COALESCE(array_length(p_worker_ids, 1), 0);
+  v_is_vuotnhanh boolean := (left(COALESCE(btrim(p_attempt_id), ''), 3) = 'vn_');
+  v_quota_scope text := 'per_provider';
 BEGIN
   -- ENT-10: Always lock manager_users FIRST
   SELECT * INTO v_user
@@ -3753,18 +3777,24 @@ BEGIN
     RAISE EXCEPTION 'Khoảng cách giữa 2 lần vượt link tối thiểu là 5 giây.';
   END IF;
 
-  SELECT GREATEST(1, LEAST(10, COALESCE((value->>'dailyLimit')::integer, 2)))
-  INTO v_daily_limit
+  SELECT GREATEST(1, LEAST(10, COALESCE((value->>'dailyLimit')::integer, 2))),
+         lower(COALESCE(NULLIF(btrim(value->>'quotaScope'), ''), 'per_provider'))
+  INTO v_daily_limit, v_quota_scope
   FROM public.manager_settings
   WHERE key = 'link4m_runtime'
   LIMIT 1;
   v_daily_limit := COALESCE(v_daily_limit, 2);
+  v_quota_scope := CASE WHEN COALESCE(v_quota_scope, '') = 'shared' THEN 'shared' ELSE 'per_provider' END;
 
   SELECT count(*) INTO v_today_count
   FROM public.manager_link4m_attempts
   WHERE lower(btrim(username)) IN (lower(btrim(v_user.username)), v_clean_user)
     AND vietnam_date = v_vn_date
-    AND status = 'rewarded';
+    AND status = 'rewarded'
+    AND (
+      v_quota_scope = 'shared'
+      OR (left(COALESCE(attempt_id, ''), 3) = 'vn_') = v_is_vuotnhanh
+    );
 
   IF v_today_count >= v_daily_limit THEN
     RAISE EXCEPTION 'Đã hết lượt vượt link hôm nay (%/% lượt).', v_today_count, v_daily_limit;
@@ -4044,7 +4074,8 @@ VALUES
   ('20261112000000_reconcile_full_manager_schema'),
   ('20261112120000_session_revocation_and_migration_guards'),
   ('20261118_manager_data_sync_and_ip_whitelist'),
-  ('20261130000000_session_multi_device_and_link4m_5s_cooldown')
+  ('20261130000000_session_multi_device_and_link4m_5s_cooldown'),
+  ('20261201000000_vuotnhanh_shortlink_provider')
 ON CONFLICT (version) DO NOTHING;
 
 COMMIT;

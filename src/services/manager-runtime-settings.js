@@ -23,7 +23,17 @@ class ManagerRuntimeSettings {
     this._lastUrlsFetchAt = 0;
     this._urlSyncChain = null;
     this._heartbeatTimer = null;
-    this.values = { publicBaseUrl: '', renderApiKey: '', link4mApiToken: '', link4mSecretKey: '', link4mMode: 'api', link4mUrl: '' };
+    this.values = {
+      publicBaseUrl: '',
+      renderApiKey: '',
+      link4mApiToken: '',
+      link4mSecretKey: '',
+      link4mMode: 'api',
+      link4mUrl: '',
+      vuotnhanhApiToken: '',
+      vuotnhanhMode: 'api',
+      vuotnhanhUrl: ''
+    };
   }
 
   _tryDecryptJson(ciphertext) {
@@ -66,8 +76,10 @@ class ManagerRuntimeSettings {
 
     const sysApiRes = this._tryDecryptText(sysStored?.link4mApiTokenCiphertext);
     const sysSecRes = this._tryDecryptText(sysStored?.link4mSecretKeyCiphertext);
+    const sysVnApiRes = this._tryDecryptText(sysStored?.vuotnhanhApiTokenCiphertext);
     const sysClearedApi = sysStored && typeof sysStored === 'object' && sysStored.hasLink4mApiToken === false && !sysStored.link4mApiTokenCiphertext;
     const sysClearedSec = sysStored && typeof sysStored === 'object' && sysStored.hasLink4mSecretKey === false && !sysStored.link4mSecretKeyCiphertext;
+    const sysClearedVnApi = sysStored && typeof sysStored === 'object' && sysStored.hasVuotnhanhApiToken === false && !sysStored.vuotnhanhApiTokenCiphertext;
 
     const resolvedApiToken = sysApiRes.ok && sysApiRes.value
       ? sysApiRes.value
@@ -81,9 +93,18 @@ class ManagerRuntimeSettings {
         ? String(storedSecrets.link4mSecretKey).trim()
         : (sysClearedSec ? '' : String(this.initial.link4mSecretKey ?? '').trim()));
 
+    const resolvedVnApiToken = sysVnApiRes.ok && sysVnApiRes.value
+      ? sysVnApiRes.value
+      : (storedSecrets?.vuotnhanhApiToken !== undefined && String(storedSecrets.vuotnhanhApiToken).trim()
+        ? String(storedSecrets.vuotnhanhApiToken).trim()
+        : (sysClearedVnApi ? '' : String(this.initial.vuotnhanhApiToken ?? '').trim()));
+
     const sysModeRaw = String(sysStored?.link4mMode || '').trim().toLowerCase();
     const resolvedMode = ['api', 'custom_url'].includes(sysModeRaw) ? sysModeRaw : 'api';
     const resolvedUrl = String(sysStored?.link4mUrl || '').trim();
+    const sysVnModeRaw = String(sysStored?.vuotnhanhMode || '').trim().toLowerCase();
+    const resolvedVnMode = ['api', 'custom_url'].includes(sysVnModeRaw) ? sysVnModeRaw : 'api';
+    const resolvedVnUrl = String(sysStored?.vuotnhanhUrl || '').trim();
 
     this.values = {
       publicBaseUrl: normalizePublicUrl(sysStored?.publicBaseUrl || stored?.publicBaseUrl || this.initial.publicBaseUrl),
@@ -91,17 +112,21 @@ class ManagerRuntimeSettings {
       link4mApiToken: resolvedApiToken,
       link4mSecretKey: resolvedSecretKey,
       link4mMode: resolvedMode,
-      link4mUrl: resolvedUrl
+      link4mUrl: resolvedUrl,
+      vuotnhanhApiToken: resolvedVnApiToken,
+      vuotnhanhMode: resolvedVnMode,
+      vuotnhanhUrl: resolvedVnUrl
     };
 
     const recoveredFromSys = Boolean(
       (sysApiRes.ok && sysApiRes.value && sysApiRes.value !== String(storedSecrets?.link4mApiToken || '').trim()) ||
-      (sysSecRes.ok && sysSecRes.value && sysSecRes.value !== String(storedSecrets?.link4mSecretKey || '').trim())
+      (sysSecRes.ok && sysSecRes.value && sysSecRes.value !== String(storedSecrets?.link4mSecretKey || '').trim()) ||
+      (sysVnApiRes.ok && sysVnApiRes.value && sysVnApiRes.value !== String(storedSecrets?.vuotnhanhApiToken || '').trim())
     );
 
     // Migrate optional host-provided or system_settings integration keys into encrypted Supabase settings once.
     if (
-      (!stored?.secretsCiphertext && (this.values.renderApiKey || this.values.link4mApiToken || this.values.link4mSecretKey || this.values.publicBaseUrl)) ||
+      (!stored?.secretsCiphertext && (this.values.renderApiKey || this.values.link4mApiToken || this.values.link4mSecretKey || this.values.vuotnhanhApiToken || this.values.publicBaseUrl)) ||
       (recoveredFromSys && !this.secretsDecryptionFailed)
     ) {
       await this.persist();
@@ -260,13 +285,14 @@ class ManagerRuntimeSettings {
       publicUrlConfigured: Boolean(this.values.publicBaseUrl),
       renderApiConfigured: Boolean(this.values.renderApiKey),
       link4mApiConfigured: Boolean(this.values.link4mApiToken),
-      link4mWebhookConfigured: Boolean(this.values.link4mSecretKey)
+      link4mWebhookConfigured: Boolean(this.values.link4mSecretKey),
+      vuotnhanhApiConfigured: Boolean(this.values.vuotnhanhApiToken)
     };
   }
 
   async update(patch = {}) {
     const run = async () => {
-      const hasSecretPatch = ['renderApiKey', 'link4mApiToken', 'link4mSecretKey'].some((key) => Object.hasOwn(patch, key));
+      const hasSecretPatch = ['renderApiKey', 'link4mApiToken', 'link4mSecretKey', 'vuotnhanhApiToken'].some((key) => Object.hasOwn(patch, key));
       if (this.secretsDecryptionFailed && hasSecretPatch) {
         throw new Error('Không thể cập nhật cấu hình bí mật khi chưa giải mã được dữ liệu hiện tại.');
       }
@@ -277,11 +303,20 @@ class ManagerRuntimeSettings {
         if (raw && !normalized) throw new Error('Public manager URL must be a valid HTTPS URL without credentials.');
         next.publicBaseUrl = normalized;
       }
-      for (const key of ['renderApiKey', 'link4mApiToken', 'link4mSecretKey']) {
+      for (const key of ['renderApiKey', 'link4mApiToken', 'link4mSecretKey', 'vuotnhanhApiToken']) {
         if (!Object.hasOwn(patch, key)) continue;
         const value = String(patch[key] || '').trim();
         if (value.length > 4096) throw new Error(`${key} exceeds the allowed length.`);
         next[key] = value;
+      }
+      for (const modeKey of ['link4mMode', 'vuotnhanhMode']) {
+        if (!Object.hasOwn(patch, modeKey)) continue;
+        const modeVal = String(patch[modeKey] || 'api').trim().toLowerCase();
+        next[modeKey] = ['api', 'custom_url'].includes(modeVal) ? modeVal : 'api';
+      }
+      for (const urlKey of ['link4mUrl', 'vuotnhanhUrl']) {
+        if (!Object.hasOwn(patch, urlKey)) continue;
+        next[urlKey] = String(patch[urlKey] || '').trim();
       }
       await this.persist(next);
       this.values = next;
@@ -301,7 +336,8 @@ class ManagerRuntimeSettings {
       const secrets = {
         renderApiKey: values.renderApiKey,
         link4mApiToken: values.link4mApiToken,
-        link4mSecretKey: values.link4mSecretKey
+        link4mSecretKey: values.link4mSecretKey,
+        vuotnhanhApiToken: values.vuotnhanhApiToken
       };
       ciphertext = encryptSecret(JSON.stringify(secrets), this.encryptionKey);
     }

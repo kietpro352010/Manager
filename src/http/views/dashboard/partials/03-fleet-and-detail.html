@@ -62,8 +62,11 @@
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <button type="button" id="btnUserLink4mReward" class="small secondary" onclick="startLink4mReward(this)" style="display:inline-flex;align-items:center;gap:6px;padding:8px 12px;font-weight:600;color:var(--accent-text);border-color:var(--border-strong);background:var(--accent-soft);" title="Vượt link quảng cáo để nhận thêm 12 giờ sử dụng">
-          <span>Vượt link +12h</span> <span id="link4mUsageBadge" style="font-size:11px;background:var(--card2);padding:1px 6px;border-radius:4px;color:var(--text-primary);">0/2 lượt</span>
+        <button type="button" id="btnUserLink4mReward" class="small secondary" onclick="startLink4mReward(this, 'link4m')" style="display:inline-flex;align-items:center;gap:6px;padding:8px 12px;font-weight:600;color:var(--accent-text);border-color:var(--border-strong);background:var(--accent-soft);" title="Vượt link Link4M để nhận thêm 12 giờ sử dụng">
+          <span>⚡ Link4M +12h</span> <span id="link4mUsageBadge" style="font-size:11px;background:var(--card2);padding:1px 6px;border-radius:4px;color:var(--text-primary);">0/2 lượt</span>
+        </button>
+        <button type="button" id="btnUserVuotnhanhReward" class="small secondary" onclick="startLink4mReward(this, 'vuotnhanh')" style="display:none;align-items:center;gap:6px;padding:8px 12px;font-weight:600;color:#34d399;border-color:rgba(52,211,153,0.45);background:rgba(16,185,129,0.12);" title="Vượt link Vượt Nhanh (vuotnhanh.com) để nhận thêm 12 giờ sử dụng">
+          <span>🚀 Vượt Nhanh +12h</span> <span id="vuotnhanhUsageBadge" style="font-size:11px;background:var(--card2);padding:1px 6px;border-radius:4px;color:var(--text-primary);">0/2 lượt</span>
         </button>
         <button type="button" class="small primary" onclick="openRenewModal()" style="display:inline-flex;align-items:center;gap:6px;padding:8px 14px;font-weight:600;">
           <span>Nạp Key gia hạn</span>

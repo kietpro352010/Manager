@@ -93,7 +93,8 @@ async function main() {
       managerUrls: config.managerUrls,
       renderApiKey: config.renderApiKey,
       link4mApiToken: config.link4mApiToken,
-      link4mSecretKey: config.link4mSecretKey
+      link4mSecretKey: config.link4mSecretKey,
+      vuotnhanhApiToken: config.vuotnhanhApiToken
     }
   });
   const integrationSettings = await managerRuntimeSettings.initialize();
@@ -193,7 +194,10 @@ async function main() {
     link4mApiToken: integrationSettings.link4mApiToken || config.link4mApiToken || '',
     link4mSecretKey: integrationSettings.link4mSecretKey || config.link4mSecretKey || '',
     link4mMode: integrationSettings.link4mMode || 'api',
-    link4mUrl: integrationSettings.link4mUrl || ''
+    link4mUrl: integrationSettings.link4mUrl || '',
+    vuotnhanhApiToken: integrationSettings.vuotnhanhApiToken || config.vuotnhanhApiToken || '',
+    vuotnhanhMode: integrationSettings.vuotnhanhMode || 'api',
+    vuotnhanhUrl: integrationSettings.vuotnhanhUrl || ''
   };
 
   const userLock = new AsyncKeyLock();

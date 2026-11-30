@@ -28,12 +28,15 @@
         </label>
       </div>
 
-      <div class="admin-control-card yellow">
-        <button type="button" id="link4mToggleBtn" class="small" onclick="toggleLink4mSetting()" title="Bật/Tắt tính năng vượt link Link4M nhận +12h" style="background:transparent !important;border:none !important;color:var(--yellow) !important;font-weight:600;padding:2px 4px;cursor:pointer;box-shadow:none !important;">
-          <span id="link4mBtnLabel">Vượt link +12h:</span> <span id="link4mStatusBadge">TẮT</span>
+      <div class="admin-control-card yellow" style="gap:8px;flex-wrap:wrap;">
+        <button type="button" id="link4mToggleBtn" class="small" onclick="toggleLink4mSetting()" title="Bật/Tắt tính năng vượt link Link4M" style="background:transparent !important;border:none !important;color:var(--yellow) !important;font-weight:600;padding:2px 4px;cursor:pointer;box-shadow:none !important;">
+          <span id="link4mBtnLabel">Link4M:</span> <span id="link4mStatusBadge">TẮT</span>
+        </button>
+        <button type="button" id="vuotnhanhToggleBtn" class="small" onclick="toggleVuotnhanhSetting()" title="Bật/Tắt tính năng vượt link Vượt Nhanh (vuotnhanh.com)" style="background:transparent !important;border:none !important;color:#34d399 !important;font-weight:600;padding:2px 4px;cursor:pointer;box-shadow:none !important;">
+          <span id="vuotnhanhBtnLabel">Vượt Nhanh:</span> <span id="vuotnhanhStatusBadge">TẮT</span>
         </button>
         <div class="admin-control-card-right">
-          <button type="button" class="small warning-btn" onclick="openLink4mConfigModal()" title="Cấu hình Link rút gọn hoặc API Token Link4M" style="padding:4px 10px;border-radius:6px;cursor:pointer;font-weight:600;">
+          <button type="button" class="small warning-btn" onclick="openLink4mConfigModal()" title="Cấu hình Link4M, Vượt Nhanh và thông số thưởng chung" style="padding:4px 10px;border-radius:6px;cursor:pointer;font-weight:600;">
             Cấu hình Link
           </button>
         </div>

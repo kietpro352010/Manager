@@ -249,10 +249,15 @@
     </div>
 
     <div style="margin:12px 0 14px;padding:14px;background:var(--card2);border:1px solid var(--border);border-radius:10px;text-align:center;">
-      <div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:8px;font-weight:500;">Chưa có mã Key? Nhận thêm 12 giờ sử dụng miễn phí:</div>
-      <button type="button" id="btnExpiredLink4mReward" class="primary" onclick="startLink4mReward(this)" style="display:inline-flex;align-items:center;gap:6px;padding:9px 16px;font-weight:600;cursor:pointer;">
-        <span>Vượt link +12h mở lại tài khoản</span> <span id="expiredLink4mUsageBadge" style="font-size:11px;background:rgba(0,0,0,0.28);padding:2px 6px;border-radius:4px;margin-left:4px;">0/2 lượt</span>
-      </button>
+      <div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:8px;font-weight:500;">Chưa có mã Key? Vượt link để nhận thêm giờ sử dụng miễn phí:</div>
+      <div style="display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;">
+        <button type="button" id="btnExpiredLink4mReward" class="primary" onclick="startLink4mReward(this, 'link4m')" style="display:inline-flex;align-items:center;gap:6px;padding:9px 16px;font-weight:600;cursor:pointer;">
+          <span>⚡ Link4M +12h mở lại tài khoản</span> <span id="expiredLink4mUsageBadge" style="font-size:11px;background:rgba(0,0,0,0.28);padding:2px 6px;border-radius:4px;margin-left:4px;">0/2 lượt</span>
+        </button>
+        <button type="button" id="btnExpiredVuotnhanhReward" class="primary" onclick="startLink4mReward(this, 'vuotnhanh')" style="display:none;align-items:center;gap:6px;padding:9px 16px;font-weight:600;cursor:pointer;background:linear-gradient(135deg,#059669,#10b981);color:#fff;border:none;">
+          <span>🚀 Vượt Nhanh +12h mở lại tài khoản</span> <span id="expiredVuotnhanhUsageBadge" style="font-size:11px;background:rgba(0,0,0,0.28);padding:2px 6px;border-radius:4px;margin-left:4px;">0/2 lượt</span>
+        </button>
+      </div>
     </div>
     <div class="restriction-actions">
       <a href="https://discord.gg/SymBz2rs9j" target="_blank" rel="noopener noreferrer" class="btn-discord">

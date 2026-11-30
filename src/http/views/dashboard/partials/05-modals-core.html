@@ -21,61 +21,92 @@
   </div>
 </div>
 
-<!-- MODAL CẤU HÌNH LINK4M (ADMIN) -->
+<!-- MODAL CẤU HÌNH VƯỢT LINK NHẬN THƯỞNG (LINK4M + VƯỢT NHANH) -->
 <div id="link4mSettingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="link4mSettingsModalTitle">
-  <div class="modal-card" style="max-width:540px;width:100%;box-sizing:border-box;">
+  <div class="modal-card" style="max-width:600px;width:100%;max-height:90vh;overflow-y:auto;box-sizing:border-box;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;border-bottom:1px solid var(--border);padding-bottom:10px;">
-      <h3 id="link4mSettingsModalTitle" style="margin:0;color:#facc15;display:flex;align-items:center;gap:8px;">⚡ Cài Đặt Vượt Link +12h (Link4M)</h3>
+      <h3 id="link4mSettingsModalTitle" style="margin:0;color:#facc15;display:flex;align-items:center;gap:8px;">⚡ Cài Đặt Vượt Link (Link4M &amp; Vượt Nhanh)</h3>
       <button type="button" class="small" onclick="closeLink4mConfigModal()" aria-label="Đóng">✕</button>
     </div>
 
     <div style="display:flex;flex-direction:column;gap:14px;font-size:13px;">
-      <div style="padding:10px 12px;background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.4);border-radius:8px;color:#fca5a5;font-size:12px;line-height:1.5;">
-        ⚠️ <strong>LƯU Ý QUY ĐỊNH LINK4M (INCENTIVIZED TRAFFIC):</strong><br>
-        Chính sách của Link4M cấm lưu lượng truy cập có thưởng trừ khi được thỏa thuận và phê duyệt trước. Vui lòng đảm bảo bạn đã xin phép Link4M và cấu hình <strong>Khóa bí mật Webhook Postback</strong> để hệ thống chỉ cộng giờ khi nhận tín hiệu hoàn tất thực sự từ server Link4M.
-      </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;background:rgba(15,23,42,0.6);border:1px solid var(--border);border-radius:8px;">
-        <label for="link4mModalEnabled" style="margin:0;cursor:pointer;">
-          <strong style="color:var(--text);display:block;">Bật tính năng Vượt Link:</strong>
-          <span style="font-size:11.5px;color:var(--muted);">Cho phép khách thuê tự vượt link nhận +12h vào tài khoản</span>
-        </label>
-        <input type="checkbox" id="link4mModalEnabled" style="width:20px;height:20px;cursor:pointer;">
-      </div>
-
-      <div>
-        <label for="link4mModalMode" style="font-weight:700;display:block;margin-bottom:4px;color:var(--text);">Chế độ tạo liên kết:</label>
-        <select id="link4mModalMode" style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);" onchange="updateLink4mModalFields()">
-          <option value="api">🤖 Tự Động Gọi API Link4M (Khuyên dùng - tự quay về đúng Web ban đầu)</option>
-          <option value="custom_url">🔗 Link Rút Gọn Cố Định (Admin tự tạo link dán vào)</option>
-        </select>
-      </div>
-
-      <div id="link4mCustomUrlGroup" style="display:none;">
-        <label for="link4mModalUrl" style="font-weight:700;display:block;margin-bottom:4px;color:var(--text);">Đường dẫn Link rút gọn gán vào:</label>
-        <input type="text" id="link4mModalUrl" placeholder="Ví dụ: https://link4m.co/abcxyz" style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);box-sizing:border-box;">
-        <span style="font-size:11.5px;color:var(--muted);display:block;margin-top:4px;">Khi người dùng bấm vượt link, hệ thống sẽ mở link này. Lưu ý: link cố định tự tạo trên Link4M luôn quay về đích cố định bạn đặt trên Link4M; muốn tự quay về đúng Web Render đang dùng, hãy chọn chế độ Tự Động Gọi API ở trên.</span>
-      </div>
-
-      <div id="link4mApiTokenGroup">
-        <label for="link4mModalApiToken" style="font-weight:700;display:block;margin-bottom:4px;color:var(--text);">Link4M Publisher API Token:</label>
-        <input type="password" id="link4mModalApiToken" autocomplete="off" placeholder="Nhập API Token từ tài khoản Link4M của bạn..." style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);box-sizing:border-box;">
-        <span style="font-size:11.5px;color:var(--muted);display:block;margin-top:4px;">Backend sẽ tự gọi Link4M API kèm đúng domain Web mà user đang mở (mặc định https://kbotmanager.onrender.com) để tự động quay về đúng nền tảng ban đầu sau khi vượt xong.</span>
-      </div>
-
-      <div style="display:flex;gap:12px;">
-        <div style="flex:1;">
-          <label for="link4mModalHours" style="font-weight:700;display:block;margin-bottom:4px;color:var(--text);">Số giờ cộng mỗi lượt:</label>
-          <input type="number" id="link4mModalHours" min="1" max="48" value="12" style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);box-sizing:border-box;">
+      <!-- THÔNG SỐ CHUNG -->
+      <div style="padding:12px;background:rgba(15,23,42,0.55);border:1px solid var(--border);border-radius:10px;display:flex;flex-direction:column;gap:10px;">
+        <div style="font-weight:700;color:#e2e8f0;font-size:13px;">⚙️ Thông Số Chung (Áp dụng cho cả Link4M &amp; Vượt Nhanh)</div>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;">
+          <div style="flex:1;min-width:160px;">
+            <label for="link4mModalHours" style="font-weight:600;display:block;margin-bottom:4px;color:var(--text);">Số giờ cộng mỗi lượt:</label>
+            <input type="number" id="link4mModalHours" min="1" max="48" value="12" style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);box-sizing:border-box;">
+          </div>
+          <div style="flex:1;min-width:160px;">
+            <label for="link4mModalDailyLimit" style="font-weight:600;display:block;margin-bottom:4px;color:var(--text);">Giới hạn lượt / ngày (VN):</label>
+            <input type="number" id="link4mModalDailyLimit" min="1" max="10" value="2" style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);box-sizing:border-box;">
+          </div>
         </div>
-        <div style="flex:1;">
-          <label for="link4mModalDailyLimit" style="font-weight:700;display:block;margin-bottom:4px;color:var(--text);">Giới hạn lượt / ngày (VN):</label>
-          <input type="number" id="link4mModalDailyLimit" min="1" max="10" value="2" style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);box-sizing:border-box;">
+        <div>
+          <label for="link4mModalQuotaScope" style="font-weight:600;display:block;margin-bottom:4px;color:var(--text);">Phạm vi tính giới hạn lượt/ngày:</label>
+          <select id="link4mModalQuotaScope" style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);">
+            <option value="per_provider">Riêng từng web (VD: Link4M 2 lượt + Vượt Nhanh 2 lượt)</option>
+            <option value="shared">Dùng chung tổng lượt/ngày cho cả 2 web</option>
+          </select>
+        </div>
+        <div>
+          <label for="link4mModalSecretKey" style="font-weight:600;display:block;margin-bottom:4px;color:var(--text);">Khóa bí mật Webhook Postback chung (Tùy chọn):</label>
+          <input type="password" id="link4mModalSecretKey" autocomplete="off" placeholder="Để trống nếu không dùng server postback..." style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);box-sizing:border-box;">
+          <span style="font-size:11.5px;color:var(--muted);display:block;margin-top:4px;">Khoảng cách tối thiểu 5 giây giữa 2 lần vượt link liên tiếp.</span>
         </div>
       </div>
 
-      <div>
-        <label for="link4mModalSecretKey" style="font-weight:700;display:block;margin-bottom:4px;color:var(--text);">Khóa bí mật Webhook Postback (Tùy chọn):</label>
-        <input type="password" id="link4mModalSecretKey" autocomplete="off" placeholder="Để trống nếu không dùng server postback..." style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);box-sizing:border-box;">
+      <!-- NHÀ CUNG CẤP 1: LINK4M -->
+      <div style="padding:12px;background:rgba(250,204,21,0.06);border:1px solid rgba(250,204,21,0.28);border-radius:10px;display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <label for="link4mModalEnabled" style="margin:0;cursor:pointer;">
+            <strong style="color:#facc15;display:block;">⚡ Nhà cung cấp 1: Link4M (link4m.co)</strong>
+            <span style="font-size:11.5px;color:var(--muted);">Hiển thị nút vượt link Link4M cho người dùng</span>
+          </label>
+          <input type="checkbox" id="link4mModalEnabled" style="width:20px;height:20px;cursor:pointer;">
+        </div>
+        <div>
+          <label for="link4mModalMode" style="font-weight:600;display:block;margin-bottom:4px;color:var(--text);">Chế độ tạo liên kết Link4M:</label>
+          <select id="link4mModalMode" style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);" onchange="updateLink4mModalFields()">
+            <option value="api">🤖 Tự Động Gọi API Link4M (Khuyên dùng - tự quay về đúng Web)</option>
+            <option value="custom_url">🔗 Link Rút Gọn Cố Định</option>
+          </select>
+        </div>
+        <div id="link4mCustomUrlGroup" style="display:none;">
+          <label for="link4mModalUrl" style="font-weight:600;display:block;margin-bottom:4px;color:var(--text);">Đường dẫn Link4M cố định:</label>
+          <input type="text" id="link4mModalUrl" placeholder="Ví dụ: https://link4m.co/abcxyz" style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);box-sizing:border-box;">
+        </div>
+        <div id="link4mApiTokenGroup">
+          <label for="link4mModalApiToken" style="font-weight:600;display:block;margin-bottom:4px;color:var(--text);">Link4M Publisher API Token:</label>
+          <input type="password" id="link4mModalApiToken" autocomplete="off" placeholder="Nhập API Token từ link4m.co..." style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);box-sizing:border-box;">
+        </div>
+      </div>
+
+      <!-- NHÀ CUNG CẤP 2: VƯỢT NHANH -->
+      <div style="padding:12px;background:rgba(16,185,129,0.07);border:1px solid rgba(52,211,153,0.3);border-radius:10px;display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <label for="vuotnhanhModalEnabled" style="margin:0;cursor:pointer;">
+            <strong style="color:#34d399;display:block;">🚀 Nhà cung cấp 2: Vượt Nhanh (vuotnhanh.com)</strong>
+            <span style="font-size:11.5px;color:var(--muted);">Hiển thị nút Vượt Nhanh đặt cạnh nút Link4M</span>
+          </label>
+          <input type="checkbox" id="vuotnhanhModalEnabled" style="width:20px;height:20px;cursor:pointer;">
+        </div>
+        <div>
+          <label for="vuotnhanhModalMode" style="font-weight:600;display:block;margin-bottom:4px;color:var(--text);">Chế độ tạo liên kết Vượt Nhanh:</label>
+          <select id="vuotnhanhModalMode" style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);" onchange="updateLink4mModalFields()">
+            <option value="api">🤖 Tự Động Gọi API Vượt Nhanh (https://vuotnhanh.com/api)</option>
+            <option value="custom_url">🔗 Link Rút Gọn Cố Định</option>
+          </select>
+        </div>
+        <div id="vuotnhanhCustomUrlGroup" style="display:none;">
+          <label for="vuotnhanhModalUrl" style="font-weight:600;display:block;margin-bottom:4px;color:var(--text);">Đường dẫn Vượt Nhanh cố định:</label>
+          <input type="text" id="vuotnhanhModalUrl" placeholder="Ví dụ: https://vuotnhanh.com/abcxyz" style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);box-sizing:border-box;">
+        </div>
+        <div id="vuotnhanhApiTokenGroup">
+          <label for="vuotnhanhModalApiToken" style="font-weight:600;display:block;margin-bottom:4px;color:var(--text);">Vượt Nhanh API Token:</label>
+          <input type="password" id="vuotnhanhModalApiToken" autocomplete="off" placeholder="Nhập API Token từ vuotnhanh.com/member/tools/api..." style="width:100%;padding:8px 10px;border-radius:6px;background:rgba(0,0,0,0.4);border:1px solid var(--border);color:var(--text);box-sizing:border-box;">
+        </div>
       </div>
     </div>
 
