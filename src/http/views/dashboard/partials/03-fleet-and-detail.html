@@ -408,7 +408,7 @@
           <label class="check-row"><input id="detailSettingEcoMode" type="checkbox" checked onchange="markDetailSettingsDirty()"> <span>Eco Mode tiết kiệm tài nguyên (giảm tải CPU &amp; giữ RAM &lt; 220 MB)</span></label>
           <label class="check-row"><input id="detailSettingAutoTotem" type="checkbox" checked onchange="markDetailSettingsDirty()"> <span>Auto Totem phản xạ tức thì (&lt; 50 ms)</span></label>
           <label class="check-row"><input id="detailSettingAntiHungry" type="checkbox" checked onchange="markDetailSettingsDirty()"> <span>Tự động ăn chống đói (Auto Eat)</span></label>
-          <label class="check-row"><input id="detailSettingAutoReconnect" type="checkbox" checked onchange="markDetailSettingsDirty()"> <span>Auto Reconnect + LOGIN/DN/MENU (kèm độ trễ ngẫu nhiên ±5s)</span></label>
+          <label class="check-row"><input id="detailSettingAutoReconnect" type="checkbox" checked onchange="markDetailSettingsDirty()"> <span>Auto Reconnect vô hạn + LOGIN/DN/MENU (kèm độ trễ ngẫu nhiên ±5s)</span></label>
           <label class="check-row"><input id="detailSettingAntiAfkKick" type="checkbox" checked onchange="markDetailSettingsDirty()"> <span>Chống kick AFK (xoay góc nhìn và vung tay nhẹ)</span></label>
           <div style="margin-top:8px;padding-top:10px;border-top:1px dashed var(--border);">
             <div style="font-size:12px;font-weight:600;color:var(--accent-text);margin-bottom:2px;">Thông báo riêng qua Discord (DM)</div>
@@ -416,7 +416,7 @@
             <label class="check-row"><input id="detailSettingUserNotifyEnabled" type="checkbox" checked onchange="markDetailSettingsDirty()"> <span>Bật nhận tin nhắn thông báo Discord cho bot này</span></label>
             <label class="check-row"><input id="detailSettingNotifyOnAfkKick" type="checkbox" checked onchange="markDetailSettingsDirty()"> <span>Báo khi đang treo AFK mà bị Kick, văng hoặc chết</span></label>
             <label class="check-row"><input id="detailSettingNotifyOnAfkRecover" type="checkbox" checked onchange="markDetailSettingsDirty()"> <span>Báo khi Bot tự kết nối lại vào khu vực AFK thành công</span></label>
-            <label class="check-row"><input id="detailSettingNotifyOnReconnectExhausted" type="checkbox" checked onchange="markDetailSettingsDirty()"> <span>Báo khi thử kết nối lại quá giới hạn và tự dừng</span></label>
+            <label class="check-row" style="display:none"><input id="detailSettingNotifyOnReconnectExhausted" type="checkbox" checked onchange="markDetailSettingsDirty()"> <span>Báo khi thử kết nối lại quá giới hạn và tự dừng</span></label>
           </div>
           <label for="detailSpawnCommands" style="display:block;font-size:12px;font-weight:500;color:var(--text-secondary);margin-top:6px;">Chuỗi lệnh Spawn (chạy khi vào AFK, phân tách bằng dấu ; hoặc xuống dòng)</label>
           <textarea id="detailSpawnCommands" rows="3" maxlength="1000" style="width:100%;box-sizing:border-box;border-radius:8px;padding:8px 10px;font-family:var(--font-mono);font-size:12px;background:var(--bg-input);border:1px solid var(--border);resize:vertical;" placeholder="/server town;&#10;/fly;&#10;/home afk" oninput="markDetailSettingsDirty()"></textarea>

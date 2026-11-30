@@ -2210,17 +2210,19 @@ registerTest('T2-F26-04', 26, 'Rapid TCP connection floods on HTTP port handled 
   }
 });
 
-registerTest('T2-F26-05', 26, 'Infinite reconnect loop capped at reconnectMaxAttempts (25)', async () => {
+registerTest('T2-F26-05', 26, 'Infinite reconnect continues unbounded past high attempt counts', async () => {
   const session = new MinecraftSession(
     { mc: { hosts: ['localhost'], port: 25565 }, autoReconnect: true, reconnectMaxAttempts: 25 },
     silentLogger
   );
   session.manualStop = false;
-  session.reconnectAttempts = 25;
+  session.reconnectAttempts = 250;
   session.scheduleReconnect();
-  assert.strictEqual(session.manualStop, true, 'Must enter manualStop when max reconnects reached');
+  assert.strictEqual(session.manualStop, false, 'Must never enter manualStop on high reconnect attempts');
+  assert.strictEqual(session.reconnectAttempts, 251, 'Must keep incrementing reconnectAttempts indefinitely');
   assert.strictEqual(session.state, 'error');
-  assert.strictEqual(session.reconnectTimer, null, 'Must not schedule another reconnect timer');
+  assert.notStrictEqual(session.reconnectTimer, null, 'Must keep scheduling reconnect timer indefinitely');
+  await session.stop('test_cleanup', { emitEvent: false });
 });
 
 // ---------------------------------------------------------------------------
