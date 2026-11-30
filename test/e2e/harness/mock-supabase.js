@@ -1349,17 +1349,30 @@ RpcRegistry.handlers = {
     const ref = getParam(params, 'p_provider_reference', 'provider_reference') || '';
 
     const attemptsMap = db.tables.get('manager_link4m_attempts');
+    const cleanUserLower = String(username || '').trim().toLowerCase();
+    const now = new Date();
     let countToday = 0;
+    let lastRewardedMs = 0;
     for (const a of attemptsMap.values()) {
-      if (a.username === username && a.vietnam_date === vnDate && a.status === 'rewarded') {
-        countToday++;
+      const aUser = String(a.username || '').trim().toLowerCase();
+      if (aUser === cleanUserLower && a.status === 'rewarded') {
+        if (a.vietnam_date === vnDate) countToday++;
+        const rMs = a.rewarded_at ? Date.parse(a.rewarded_at) : 0;
+        if (Number.isFinite(rMs) && rMs > lastRewardedMs) lastRewardedMs = rMs;
       }
+    }
+    if (lastRewardedMs > 0 && (now.getTime() - lastRewardedMs) < 5000) {
+      return {
+        ok: false,
+        error: 'COOLDOWN',
+        reason: 'cooldown',
+        message: 'Khoảng cách giữa 2 lần vượt link tối thiểu là 5 giây.',
+        cooldownRemainingMs: Math.max(0, 5000 - (now.getTime() - lastRewardedMs))
+      };
     }
     if (countToday >= dailyLimit) {
       return { ok: false, reason: 'daily_limit_exceeded' };
     }
-
-    const now = new Date();
     const expiresAt = new Date(now.getTime() + 2 * 60 * 60 * 1000).toISOString();
     const attemptRow = {
       attempt_id: String(attemptId),

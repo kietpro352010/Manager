@@ -56,7 +56,7 @@ async function loadLink4mStatus() {
       return;
     }
 
-    // 2. Trường hợp đang trong thời gian Cooldown 2 tiếng
+    // 2. Trường hợp đang trong thời gian Cooldown (5 giây)
     var cooldownMs = Number(data.cooldownRemainingMs) || 0;
     if (cooldownMs > 0) {
       link4mCooldownEnd = Date.now() + cooldownMs;
@@ -79,12 +79,14 @@ async function loadLink4mStatus() {
         var timeStr = '';
         if (h > 0) {
           timeStr = h + 'h ' + (m < 10 ? '0' : '') + m + 'm ' + (s < 10 ? '0' : '') + s + 's';
-        } else {
+        } else if (m > 0) {
           timeStr = m + 'm ' + (s < 10 ? '0' : '') + s + 's';
+        } else {
+          timeStr = s + 's';
         }
 
         var label = '<span>⏳</span> Khả dụng lại sau ' + timeStr;
-        var tip = 'Vui lòng chờ khoảng cách 2 tiếng giữa 2 lần vượt link. Còn lại: ' + timeStr;
+        var tip = 'Vui lòng chờ khoảng cách 5 giây giữa 2 lần vượt link. Còn lại: ' + timeStr;
 
         if (btn) {
           btn.disabled = true;
@@ -106,7 +108,7 @@ async function loadLink4mStatus() {
       };
 
       renderCooldown();
-      link4mCooldownTimer = setInterval(renderCooldown, 1000);
+      link4mCooldownTimer = setInterval(renderCooldown, cooldownMs <= 15000 ? 250 : 1000);
       return;
     }
 
@@ -400,7 +402,15 @@ async function saveMaintenanceConfigModal() {
 // thông tin thuê bao (giờ còn lại) không refresh. Định nghĩa lại hàm này.
 async function loadCurrentUser() {
   try {
-    const res = await requestJson('/api/auth/me');
+    let res = await requestJson('/api/auth/me');
+    const retryDelaysMs = [600, 1400];
+    for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
+      if (res.ok || ((res.status === 401 || res.status === 403) && !res.data?.transient)) break;
+      const shouldRetry = res.status === 0 || res.status >= 500 || Boolean(res.data?.transient);
+      if (!shouldRetry) break;
+      await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
+      res = await requestJson('/api/auth/me');
+    }
     if (res.ok && res.data?.user) {
       currentUser = res.data.user;
       try { applyUserRoleUI(); } catch (_) {}
@@ -1299,7 +1309,7 @@ function buildCommandPaletteItems() {
       id: 'bot:' + wid,
       group: 'bots',
       numBadge: '#' + numPad,
-      title: botLabel,
+      title: isAdmin ? ('ID: ' + wid) : botLabel,
       subtitle: subParts.join(' • '),
       metaText: stVi,
       dotColor: dotColor || 'gray',
@@ -1375,6 +1385,26 @@ function buildCommandPaletteItems() {
         iconSvg: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>',
         searchBlob: 'quan ly nguoi dung users khach thue key admin',
         run: () => { if (typeof navigateTo === 'function') navigateTo('users'); }
+      },
+      {
+        id: 'cmd:admin-stats',
+        group: 'admin',
+        title: 'Thống kê & Biểu đồ hệ thống',
+        subtitle: 'Xem lượt vượt link, nhập key, biểu đồ thời gian và chi tiết từng tài khoản',
+        metaText: 'Admin',
+        iconSvg: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>',
+        searchBlob: 'thong ke bieu do vuot link key link4m analytics stats admin',
+        run: () => { if (typeof navigateTo === 'function') navigateTo('stats'); }
+      },
+      {
+        id: 'cmd:admin-proxies',
+        group: 'admin',
+        title: 'Kho quản lý Proxy (Admin)',
+        subtitle: 'Nhập tệp .txt đa định dạng và tick gán Proxy cho nhiều Bot',
+        metaText: 'Admin',
+        iconSvg: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/></svg>',
+        searchBlob: 'proxy vault kho luu tru nhap txt gan bot socks5 admin',
+        run: () => { if (typeof navigateTo === 'function') navigateTo('proxies'); }
       },
       {
         id: 'cmd:admin-audit',
@@ -1648,7 +1678,15 @@ window.closeCommandPalette = closeCommandPalette;
       localStorage.removeItem('kingmc_session');
       sessionStorage.removeItem('kingmc_session');
     } catch (_) {}
-    const res = await requestJson('/api/auth/me');
+    let res = await requestJson('/api/auth/me');
+    const retryDelaysMs = [600, 1400];
+    for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
+      if (res.ok || ((res.status === 401 || res.status === 403) && !res.data?.transient)) break;
+      const shouldRetry = res.status === 0 || res.status >= 500 || Boolean(res.data?.transient);
+      if (!shouldRetry) break;
+      await new Promise((r) => setTimeout(r, retryDelaysMs[attempt]));
+      res = await requestJson('/api/auth/me');
+    }
 
     if (res.ok && res.data?.user) {
       currentUser = res.data.user;
@@ -1667,7 +1705,7 @@ window.closeCommandPalette = closeCommandPalette;
       checkAndShowAnnouncement();
       loadDiscordLinkStatus({ silent: true });
       if (typeof checkRewardQueryParams === 'function') checkRewardQueryParams();
-    } else if (res.status === 401) {
+    } else if (res.status === 401 && !res.data?.transient) {
       closeManagerSseStream(true);
       currentUser = null;
       bots = [];

@@ -1861,12 +1861,12 @@ BEGIN
   ORDER BY rewarded_at DESC NULLS LAST
   LIMIT 1;
 
-  IF v_last_rewarded_at IS NOT NULL AND (v_now - v_last_rewarded_at) < interval '2 hours' THEN
+  IF v_last_rewarded_at IS NOT NULL AND (v_now - v_last_rewarded_at) < interval '5 seconds' THEN
     RETURN jsonb_build_object(
       'ok', false,
       'error', 'COOLDOWN',
-      'message', 'Khoảng cách giữa 2 lần vượt link tối thiểu là 2 tiếng.',
-      'cooldownRemainingMs', GREATEST(0, EXTRACT(EPOCH FROM ((v_last_rewarded_at + interval '2 hours') - v_now)) * 1000)
+      'message', 'Khoảng cách giữa 2 lần vượt link tối thiểu là 5 giây.',
+      'cooldownRemainingMs', GREATEST(0, EXTRACT(EPOCH FROM ((v_last_rewarded_at + interval '5 seconds') - v_now)) * 1000)
     );
   END IF;
 
@@ -2028,11 +2028,11 @@ BEGIN
   ORDER BY rewarded_at DESC NULLS LAST
   LIMIT 1;
 
-  IF v_last_rewarded_at IS NOT NULL AND (v_now - v_last_rewarded_at) < interval '2 hours' THEN
+  IF v_last_rewarded_at IS NOT NULL AND (v_now - v_last_rewarded_at) < interval '5 seconds' THEN
     RETURN jsonb_build_object(
       'ok', false,
       'error', 'COOLDOWN',
-      'message', 'Khoảng cách giữa 2 lần vượt link tối thiểu là 2 tiếng.'
+      'message', 'Khoảng cách giữa 2 lần vượt link tối thiểu là 5 giây.'
     );
   END IF;
 
@@ -3749,8 +3749,8 @@ BEGIN
   ORDER BY rewarded_at DESC NULLS LAST
   LIMIT 1;
 
-  IF v_last_rewarded_at IS NOT NULL AND (v_now - v_last_rewarded_at) < interval '2 hours' THEN
-    RAISE EXCEPTION 'Khoảng cách giữa 2 lần vượt link tối thiểu là 2 tiếng.';
+  IF v_last_rewarded_at IS NOT NULL AND (v_now - v_last_rewarded_at) < interval '5 seconds' THEN
+    RAISE EXCEPTION 'Khoảng cách giữa 2 lần vượt link tối thiểu là 5 giây.';
   END IF;
 
   SELECT GREATEST(1, LEAST(10, COALESCE((value->>'dailyLimit')::integer, 2)))
@@ -4043,7 +4043,8 @@ VALUES
   ('20261111120000_command_two_phase_sync'),
   ('20261112000000_reconcile_full_manager_schema'),
   ('20261112120000_session_revocation_and_migration_guards'),
-  ('20261118_manager_data_sync_and_ip_whitelist')
+  ('20261118_manager_data_sync_and_ip_whitelist'),
+  ('20261130000000_session_multi_device_and_link4m_5s_cooldown')
 ON CONFLICT (version) DO NOTHING;
 
 COMMIT;

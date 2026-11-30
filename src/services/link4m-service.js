@@ -8,7 +8,7 @@ const { getMaintenanceState, flushMaintenanceCompensation } = require('../utils/
 const API_ENDPOINTS = ['https://link4m.co/api-shorten/v2', 'https://link4m.co/api'];
 const ATTEMPT_ORIGINS_SETTING_KEY = 'link4m_attempt_origins';
 const STORE_SYNC_TTL_MS = 5 * 1000;
-const COOLDOWN_MS = 2 * 60 * 60 * 1000;
+const COOLDOWN_MS = 5 * 1000;
 const MIN_SOLVE_MS = 12 * 1000;
 const ATTEMPT_TTL_MS = 15 * 60 * 1000;
 
@@ -455,8 +455,8 @@ class Link4mService {
 
     const last = await this.store.lastLinkReward(userId);
     if (last?.rewardedAt && now.getTime() - new Date(last.rewardedAt).getTime() < COOLDOWN_MS) {
-      const minutes = Math.ceil((COOLDOWN_MS - (now.getTime() - new Date(last.rewardedAt).getTime())) / 60000);
-      throw new Error(`Thời gian chờ giữa 2 lần nhận thưởng là 2 tiếng. Vui lòng thử lại sau ${minutes} phút.`);
+      const remainSec = Math.max(1, Math.ceil((COOLDOWN_MS - (now.getTime() - new Date(last.rewardedAt).getTime())) / 1000));
+      throw new Error(`Thời gian chờ giữa 2 lần vượt link là 5 giây. Vui lòng thử lại sau ${remainSec} giây.`);
     }
 
     const active = await this.store.findActiveLinkAttempt(userId, now);

@@ -83,7 +83,7 @@ async function execute(interaction = null, services = null) {
   }
 
   helpEmbed.setFooter({
-    text: 'Đổi nick Minecraft, Proxy, Lịch hẹn giờ, Auto-Chat & Nạp Key trực tiếp trên Web Manager'
+    text: 'Đổi nick Minecraft, Lịch hẹn giờ, Auto-Chat & Nạp Key trực tiếp trên Web Manager'
   });
 
   const components = [];

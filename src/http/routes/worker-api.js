@@ -12,7 +12,7 @@ const POLL_TELEMETRY_KEYS = [
   'state', 'online', 'connected', 'username', 'health', 'food', 'tps', 'pingMs',
   'totemCount', 'goldenAppleCount', 'foodCount', 'position', 'dimension', 'locationState',
   'inventory', 'currentWindow', 'lastError', 'lastKickReason', 'restriction',
-  'manuallyStopped', 'maintenanceWindow', 'proxyEnabled', 'serverHost', 'server',
+  'manuallyStopped', 'maintenanceWindow', 'proxyEnabled', 'ip', 'hostIp', 'serverHost', 'server',
   'uptimeSeconds', 'connectedAt', 'reconnectAttempts', 'reconnectCount',
   'cpuPercent', 'rssMb', 'heapUsedMb', 'netDownKb', 'netUpKb', 'lastStateAt'
 ];
@@ -88,7 +88,10 @@ function createWorkerApi({ registry, broker, workerStore, managerRuntimeSettings
     try {
       const clientIp = resolveClientIp(req);
       const incomingStatus = req.body?.status || {};
-      const statusWithIp = { ...incomingStatus, ...(clientIp ? { clientIp } : {}) };
+      const statusWithIp = {
+        ...incomingStatus,
+        ...(clientIp ? { workerPeerIp: clientIp, ...(!incomingStatus.clientIp && !incomingStatus.ip ? { clientIp } : {}) } : {})
+      };
       const worker = await registry.updateStatus(req.workerId, statusWithIp, 'worker-heartbeat');
       if (!worker) return res.status(404).json({ ok: false, error: 'worker_not_found' });
       const settingsRevision = typeof registry.getSettingsRevision === 'function'
@@ -187,7 +190,10 @@ function createWorkerApi({ registry, broker, workerStore, managerRuntimeSettings
       const hasStatusObj = Boolean(rawStatus && typeof rawStatus === 'object' && !Array.isArray(rawStatus));
       const hasTelemetry = hasStatusObj && POLL_TELEMETRY_KEYS.some((k) => Object.hasOwn(rawStatus, k));
       if (hasTelemetry) {
-        const statusWithIp = { ...rawStatus, ...(clientIp ? { clientIp } : {}) };
+        const statusWithIp = {
+          ...rawStatus,
+          ...(clientIp ? { workerPeerIp: clientIp, ...(!rawStatus.clientIp && !rawStatus.ip ? { clientIp } : {}) } : {})
+        };
         const updated = await registry.updateStatus(req.workerId, statusWithIp, 'wispbyte-poll');
         if (updated === null) {
           return res.status(404).json({ ok: false, error: 'worker_not_found' });
@@ -314,7 +320,10 @@ function createWorkerApi({ registry, broker, workerStore, managerRuntimeSettings
       attachManagerUrlsHeaderIfNeeded(req, res, managerUrls);
 
       const incomingStatus = req.body?.status || req.body || {};
-      const status = { ...incomingStatus, ...(clientIp ? { clientIp } : {}) };
+      const status = {
+        ...incomingStatus,
+        ...(clientIp ? { workerPeerIp: clientIp, ...(!incomingStatus.clientIp && !incomingStatus.ip ? { clientIp } : {}) } : {})
+      };
       await registry.updateStatus(workerId, status, 'worker-report');
 
       // Record position change telemetry to Cloud if coordinates provided (never coerce null/'' to 0)

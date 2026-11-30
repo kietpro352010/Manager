@@ -288,8 +288,10 @@ function validateWorkerStatus(rawStatus, source = 'worker') {
     dimension: String(status.dimension || '').slice(0, 40),
     serverHost: String(status.serverHost || status.server || '').trim().slice(0, 128) || null,
     server: String(status.server || status.serverHost || '').trim().slice(0, 128) || null,
-    clientIp: String(status.clientIp || status.hostIp || status.ip || '').trim().slice(0, 48) || null,
-    hostIp: String(status.hostIp || status.clientIp || status.ip || '').trim().slice(0, 48) || null,
+    clientIp: String(status.clientIp || '').trim().slice(0, 64) || null,
+    hostIp: String(status.hostIp || '').trim().slice(0, 64) || null,
+    ip: String(status.ip || '').trim().slice(0, 64) || null,
+    workerPeerIp: String(status.workerPeerIp || '').trim().slice(0, 48) || null,
     lastStateAt: status.lastStateAt && !Number.isNaN(new Date(status.lastStateAt).getTime())
       ? new Date(status.lastStateAt)
       : null,
@@ -374,6 +376,8 @@ class WorkerRegistry {
     this._secretRefreshPromises = new Map(); // botId -> in-flight credential lookup promise
     this._lastBypassReloadAt = new Map(); // botId -> ms (throttle 1-shot bypassCache reload on secret mismatch)
     this._hasActivePoller = null;
+    this._wakeProxyPoller = null;
+    this._proxyHostCache = new Map();
     this.snapshotRevision = 0;
     this._pulseListeners = new Set();
     this.maxPulseListeners = 256;
@@ -413,6 +417,53 @@ class WorkerRegistry {
 
   setPollerCheck(fn) {
     this._hasActivePoller = typeof fn === 'function' ? fn : null;
+  }
+
+  setProxyWakeHandler(fn) {
+    this._wakeProxyPoller = typeof fn === 'function' ? fn : null;
+  }
+
+  resolveConfiguredProxyHost(settings) {
+    const cipher = String(settings?.proxyCiphertext || '').trim();
+    if (!cipher || !this.encryptionKey) return null;
+    if (this._proxyHostCache.has(cipher)) {
+      return this._proxyHostCache.get(cipher);
+    }
+    let host = null;
+    const raw = safeDecryptText(cipher, this.encryptionKey);
+    if (raw) {
+      try {
+        const parsed = new URL(raw);
+        host = String(parsed.hostname || '').replace(/^\[|\]$/g, '').trim() || null;
+      } catch (_) {}
+    }
+    if (this._proxyHostCache.size > 500) {
+      const oldest = this._proxyHostCache.keys().next().value;
+      if (oldest !== undefined) this._proxyHostCache.delete(oldest);
+    }
+    this._proxyHostCache.set(cipher, host);
+    return host;
+  }
+
+  resolveServerConnectionIp(record) {
+    if (!record || typeof record !== 'object') return null;
+    const settings = record.settings || {};
+    const st = record.status || {};
+    if (settings.proxyCiphertext) {
+      return this.resolveConfiguredProxyHost(settings) || (st.proxyEnabled ? (st.ip || st.clientIp) : null) || null;
+    }
+    if (settings.proxyManaged === true) {
+      return (!st.proxyEnabled && st.ip)
+        || st.hostIp
+        || st.lastDirectIp
+        || (!st.proxyEnabled && st.clientIp)
+        || st.workerPeerIp
+        || null;
+    }
+    if (Object.hasOwn(record, 'ipAddress') && settings.proxyManaged === undefined) {
+      return record.ipAddress || null;
+    }
+    return st.ip || st.hostIp || st.clientIp || st.workerPeerIp || record.clientIp || record.hostIp || null;
   }
 
   touchLiveHeartbeat(workerId) {
@@ -1008,6 +1059,9 @@ class WorkerRegistry {
         if (!Object.hasOwn(rawStatus, 'proxyEnabled') && ex.proxyEnabled !== undefined) {
           safeStatus.proxyEnabled = Boolean(ex.proxyEnabled);
         }
+        if (!Object.hasOwn(rawStatus, 'ip') && ex.ip && Boolean(safeStatus.proxyEnabled) === Boolean(ex.proxyEnabled)) {
+          safeStatus.ip = ex.ip;
+        }
         if (!Object.hasOwn(rawStatus, 'dimension') && ex.dimension) {
           safeStatus.dimension = ex.dimension;
         }
@@ -1056,11 +1110,22 @@ class WorkerRegistry {
         safeStatus.manuallyStopped = Boolean(existing.status.manuallyStopped);
       }
 
-      if (!safeStatus.clientIp && existing.status?.clientIp) {
+      safeStatus.workerPeerIp = safeStatus.workerPeerIp || existing.status?.workerPeerIp || null;
+      if (!safeStatus.proxyEnabled) {
+        const directCandidate = safeStatus.hostIp || safeStatus.ip || '';
+        if (directCandidate) safeStatus.lastDirectIp = directCandidate;
+        else if (existing.status?.lastDirectIp) safeStatus.lastDirectIp = existing.status.lastDirectIp;
+      } else if (existing.status?.lastDirectIp) {
+        safeStatus.lastDirectIp = existing.status.lastDirectIp;
+      }
+      if (!safeStatus.hostIp && !safeStatus.proxyEnabled && existing.status?.hostIp) {
+        safeStatus.hostIp = existing.status.hostIp;
+      }
+      if (!safeStatus.clientIp && existing.status?.clientIp && Boolean(safeStatus.proxyEnabled) === Boolean(existing.status?.proxyEnabled)) {
         safeStatus.clientIp = existing.status.clientIp;
       }
-      if (!safeStatus.hostIp && existing.status?.hostIp) {
-        safeStatus.hostIp = existing.status.hostIp;
+      if (!safeStatus.clientIp) {
+        safeStatus.clientIp = safeStatus.ip || safeStatus.hostIp || (!safeStatus.proxyEnabled ? safeStatus.workerPeerIp : null) || null;
       }
 
       if (disconnectedNow) {
@@ -1130,6 +1195,7 @@ class WorkerRegistry {
         safeStatus.locationState || '',
         Boolean(safeStatus.maintenanceWindow),
         Boolean(safeStatus.proxyEnabled),
+        safeStatus.ip || safeStatus.clientIp || '',
         safeStatus.reconnectAttempts || 0,
         safeStatus.health ?? '',
         safeStatus.totemCount ?? 0,
@@ -1507,9 +1573,13 @@ class WorkerRegistry {
     safe.rentable = settings.rentable === undefined
       ? record.rentable !== false
       : settings.rentable !== false;
+    const proxyEnabled = settings.proxyManaged
+      ? Boolean(settings.proxyCiphertext)
+      : Boolean(settings.proxyCiphertext || record.status?.proxyEnabled);
+    safe.proxyEnabled = proxyEnabled;
     safe.settings = {
       afkMode: 'still',
-      proxyEnabled: settings.proxyManaged ? Boolean(settings.proxyCiphertext) : Boolean(record.status?.proxyEnabled),
+      proxyEnabled,
       credentialsConfigured: Boolean(settings.mcCredentialsCiphertext),
       ecoMode: settings.ecoMode !== false,
       autoTotem: settings.autoTotem !== false,
@@ -1527,7 +1597,7 @@ class WorkerRegistry {
     safe.reachable = this.isWorkerReachable(record);
     safe.serverHost = record.status?.serverHost || record.status?.server || settings.serverHost || record.serverHost || 'kingmc.vn';
     safe.server = safe.serverHost;
-    safe.ipAddress = record.status?.clientIp || record.status?.hostIp || record.status?.ip || record.clientIp || record.hostIp || null;
+    safe.ipAddress = this.resolveServerConnectionIp(record);
     safe.clientIp = safe.ipAddress;
     safe.hostIp = safe.ipAddress;
     return safe;
@@ -2035,7 +2105,11 @@ class WorkerRegistry {
   }
 
   async updateProxy(workerId, proxy) {
-    return this.updateSettings(workerId, { proxyUrl: proxy });
+    const res = await this.updateSettings(workerId, { proxyUrl: proxy });
+    try {
+      this._wakeProxyPoller?.(workerId);
+    } catch (_) {}
+    return res;
   }
 
   async saveConfig(workerId, config = {}) {

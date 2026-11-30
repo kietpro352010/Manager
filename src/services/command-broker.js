@@ -33,6 +33,7 @@ class CommandBroker {
     this.stateSyncBlockedReason = null;
     this.missingAtomicRpcLogged = false;
     this.registry?.setPollerCheck?.((workerId) => this.hasActivePoller(workerId));
+    this.registry?.setProxyWakeHandler?.((workerId) => this.wakePollersForSettings(workerId));
   }
 
   getStateSyncLeaseConfig() {
@@ -701,6 +702,18 @@ class CommandBroker {
     this.wakeVersions.set(workerId, (this.wakeVersions.get(workerId) || 0) + 1);
     for (const waiter of waiters.splice(0, waiters.length)) {
       waiter(true);
+    }
+  }
+
+  wakePollersForSettings(workerId) {
+    const widLower = String(workerId || '').trim().toLowerCase();
+    for (const key of [workerId, widLower]) {
+      if (!key) continue;
+      const waiters = this.pollWaiters.get(key);
+      if (!waiters || !waiters.length) continue;
+      for (const waiter of waiters.splice(0, waiters.length)) {
+        waiter(false);
+      }
     }
   }
 

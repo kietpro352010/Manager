@@ -118,7 +118,9 @@ function detailStatusHtml() {
   document.getElementById('detailStatus').innerHTML=statusDetailHtml;
   const rawLbl = String(detailBot.label || '').trim();
   const hasCustom = rawLbl && rawLbl !== ('Bot ' + numId) && rawLbl !== ('bot' + numId) && rawLbl !== ('Bot #' + numId);
-  const detailTitle = hasCustom ? ('Bot #' + numId + ' (' + rawLbl + ')') : ('Bot #' + numId);
+  const detailTitle = isAdmin
+    ? ('ID: ' + String(detailBot.workerId || detailBot.id || selectedBotId || numId))
+    : (hasCustom ? ('Bot #' + numId + ' (' + rawLbl + ')') : ('Bot #' + numId));
   document.getElementById('detailTitle').textContent = detailTitle;
   document.getElementById('detailBotId').textContent = detailBot.workerId || detailBot.id || selectedBotId || '-';
   document.getElementById('detailUsername').textContent=detailBot.username||'Chưa đặt';
@@ -175,7 +177,9 @@ function detailStatusHtml() {
   const isDetailLoopback = rawDetailIp === '127.0.0.1' || rawDetailIp === 'localhost' || rawDetailIp === '0.0.0.0' || rawDetailIp === '::1';
   const detailIpEl = document.getElementById('detailIp');
   if (detailIpEl) {
-    detailIpEl.textContent = (isAdmin && !isDetailLoopback && rawDetailIp) ? rawDetailIp : (isAdmin && detailBot.host ? detailBot.host : '-');
+    const resolvedDetailIp = (isAdmin && !isDetailLoopback && rawDetailIp) ? rawDetailIp : (isAdmin && detailBot.host ? detailBot.host : '-');
+    const isDetailProxied = isAdmin && resolvedDetailIp !== '-' && Boolean(detailBot.proxyEnabled || detailBot.settings?.proxyEnabled);
+    detailIpEl.textContent = isDetailProxied ? (resolvedDetailIp + ' (Proxy)') : resolvedDetailIp;
   }
 
   const offlineOrStopped = typeof isDetailBotOfflineOrStopped === 'function' ? isDetailBotOfflineOrStopped(detailBot) : !detailBot.available;
@@ -254,14 +258,14 @@ function detailStatusHtml() {
     accountPanel.style.display = canChangeAccount ? 'block' : 'none';
   }
 
-  // Hiện #detailProxyPanel cho chủ bot (và admin) nếu allowAccountChange !== false; #botProxyPanel chỉ dành cho admin
-  const canManageProxy = canChangeAccount;
+  // Ẩn #detailProxyPanel và #botProxyPanel hoàn toàn khỏi người dùng thường; chỉ hiển thị cho Admin
+  const canManageProxy = Boolean(currentUser && currentUser.role === 'admin');
   const detailProxyEl = document.getElementById('detailProxyPanel');
   if (detailProxyEl) detailProxyEl.style.display = canManageProxy ? 'block' : 'none';
   const botProxyEl = document.getElementById('botProxyPanel');
-  if (botProxyEl) botProxyEl.style.display = (currentUser?.role === 'admin' && canChangeAccount) ? 'block' : 'none';
+  if (botProxyEl) botProxyEl.style.display = canManageProxy ? 'block' : 'none';
 
-  // Render Proxy riêng của Bot (masked {enabled} từ snapshot; nạp chi tiết qua GET /settings)
+  // Render Proxy riêng của Bot (Admin nạp chi tiết qua GET /settings)
   if (canManageProxy) {
     renderDetailProxy(detailBot.settings?.proxy);
     void loadFullSettingsForAdmin();

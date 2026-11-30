@@ -3,7 +3,8 @@
 const crypto = require('node:crypto');
 const net = require('node:net');
 const express = require('express');
-const { validateProxyUrl, resolveAndValidateHost } = require('../../services/proxy-validation');
+const { validateProxyUrl } = require('../../services/proxy-validation');
+const { probeProxyTcpLatency, createProxyVaultService } = require('../../services/proxy-vault');
 const { resolveClientIp } = require('../../services/captcha');
 const { resolveRequestOrigin, DEFAULT_PUBLIC_MANAGER_URL } = require('../../config/host-runtime');
 const { decryptSecret } = require('../../utils/secrets');
@@ -92,52 +93,7 @@ function parseProxyUrlToObject(proxyUrl) {
   }
 }
 
-async function probeProxyTcpLatency(proxyUrl, timeoutMs = 3500) {
-  let parsed;
-  try {
-    parsed = new URL(proxyUrl);
-  } catch {
-    return { ok: false, latencyMs: null, error: 'URL Proxy không hợp lệ.' };
-  }
-  const host = parsed.hostname.replace(/^\[|\]$/g, '');
-  const port = Number(parsed.port);
-  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
-    return { ok: false, latencyMs: null, error: 'Host hoặc port Proxy không hợp lệ.' };
-  }
-
-  let verified;
-  try {
-    verified = await resolveAndValidateHost(host, { allowLocal: false });
-  } catch (ssrfErr) {
-    return { ok: false, latencyMs: null, error: ssrfErr?.message || 'Địa chỉ Proxy bị chặn (SSRF).' };
-  }
-
-  return new Promise((resolve) => {
-    const startedAt = Date.now();
-    let settled = false;
-    const socket = net.createConnection({ host: verified.ip, port });
-
-    const done = (result) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try { socket.destroy(); } catch (_) {}
-      resolve(result);
-    };
-
-    const timer = setTimeout(() => {
-      done({ ok: false, latencyMs: null, error: `Kết nối quá thời gian chờ (${timeoutMs}ms)` });
-    }, timeoutMs);
-    timer.unref?.();
-
-    socket.once('connect', () => {
-      done({ ok: true, latencyMs: Math.max(1, Date.now() - startedAt), error: null });
-    });
-    socket.once('error', (err) => {
-      done({ ok: false, latencyMs: null, error: err?.code || err?.message || 'connection_failed' });
-    });
-  });
-}
+// Duplicate TCP probe helper removed: shared from ../../services/proxy-vault
 
 function normalizeAnnouncementValue(raw) {
   if (!raw) return null;
@@ -193,6 +149,7 @@ function sanitizeBotForSession(botData, session) {
   copy.host = '';
   copy.proxy = null;
   copy.proxyCiphertext = null;
+  delete copy.proxyEnabled;
 
   for (const key of [
     'cpuPercent', 'rssMb', 'heapUsedMb', 'ramRss', 'ramHeap', 'ramPercent',
@@ -248,6 +205,7 @@ function createUserApi({
   }
   const verifyRateLimiter = new Map();
   let publicBootstrapCache = null;
+  const proxyVault = createProxyVaultService({ store, registry, config, logger });
 
   function checkVerifyRateLimit(ip) {
     const now = Date.now();
@@ -271,7 +229,7 @@ function createUserApi({
   }
 
   function canManageBotProxy(session) {
-    return Boolean(session && (session.role === 'admin' || session.allowAccountChange !== false));
+    return Boolean(session && session.role === 'admin');
   }
 
   function resolveAdminProxyObject(worker) {
@@ -625,6 +583,13 @@ function createUserApi({
       }
     }
 
+    const connIp = typeof registry?.resolveServerConnectionIp === 'function'
+      ? (registry.resolveServerConnectionIp(worker) || '')
+      : (worker.ipAddress || worker.status?.ip || worker.status?.hostIp || worker.status?.clientIp || worker.clientIp || worker.hostIp || worker.host || '');
+    const proxyActive = worker.settings?.proxyManaged !== undefined
+      ? Boolean(worker.settings.proxyManaged ? (worker.settings.proxyCiphertext || worker.settings.proxyEnabled) : (worker.settings.proxyEnabled || worker.status?.proxyEnabled))
+      : Boolean(worker.proxyEnabled || worker.settings?.proxyEnabled || worker.status?.proxyEnabled);
+
     const safeBot = sanitizeBotForSession({
       id: worker.workerId,
       botNumber: botNum,
@@ -635,8 +600,9 @@ function createUserApi({
       username: username || 'Chưa đặt',
       configured,
       available: isReachable,
-      ipAddress: worker.status?.clientIp || worker.status?.hostIp || worker.status?.ip || worker.clientIp || worker.hostIp || worker.host || '',
-      host: worker.status?.clientIp || worker.status?.hostIp || worker.status?.ip || worker.clientIp || worker.hostIp || worker.host || '',
+      ipAddress: connIp,
+      host: connIp,
+      proxyEnabled: proxyActive,
       platform: worker.platform || worker.provider || 'wispbyte',
       provider: worker.provider || 'wispbyte',
       enabled: worker.enabled,
@@ -835,7 +801,7 @@ function createUserApi({
           `${b.server || ''}|${b.dimension || ''}|${b.locationState || ''}|${b.health ?? ''}|${b.food ?? ''}|` +
           `${b.totemCount ?? 0}|${b.goldenAppleCount ?? 0}|${b.pos?.x ?? 0},${b.pos?.y ?? 0},${b.pos?.z ?? 0}|` +
           `${pingBucket}|${b.tps ?? ''}|${uptimeMin}|${b.reconnectAttempts ?? 0}|${b.reconnectCount ?? 0}|` +
-          `${b.rentable ? 1 : 0}|${b.assignedUsername || ''}|${b.assignedPlan || ''}|${b.ipAddress || ''}|${b.url || ''}|` +
+          `${b.rentable ? 1 : 0}|${b.assignedUsername || ''}|${b.assignedPlan || ''}|${b.proxyEnabled ? 1 : 0}|${b.ipAddress || ''}|${b.url || ''}|` +
           `${Array.isArray(b.tags) ? b.tags.join(',') : ''}|${b.hostHardware?.botRssMb ?? ''}|${b.hostHardware?.cpuPercent ?? ''}`
         );
       }
@@ -1340,7 +1306,7 @@ function createUserApi({
       notifyOnAfkRecover: worker.settings?.notifyOnAfkRecover !== false,
       notifyOnReconnectExhausted: worker.settings?.notifyOnReconnectExhausted !== false,
       spawnCommands: canRevealMcAccount ? (worker.settings?.spawnCommands || '') : (worker.settings?.spawnCommands ? '********' : ''),
-      proxy: { enabled: Boolean(worker.settings?.proxyManaged && worker.settings?.proxyCiphertext) },
+      proxy: canManageBotProxy(session) ? { enabled: Boolean(worker.settings?.proxyManaged && worker.settings?.proxyCiphertext) } : null,
       ...(canRevealMcAccount ? {
         mcUsername: decryptedCreds?.username || getBotUsername(worker) || '',
         mcPassword: decryptedCreds?.password || ''
@@ -1422,9 +1388,9 @@ function createUserApi({
         notifyOnAfkRecover: worker.settings?.notifyOnAfkRecover !== false,
         notifyOnReconnectExhausted: worker.settings?.notifyOnReconnectExhausted !== false,
         spawnCommands: canRevealMcAccount ? (worker.settings?.spawnCommands || '') : (worker.settings?.spawnCommands ? '********' : ''),
-        proxy: canManageBotProxy(session)
+        proxy: session.role === 'admin'
           ? resolveAdminProxyObject(worker)
-          : { enabled: Boolean(worker.settings?.proxyManaged && worker.settings?.proxyCiphertext) },
+          : null,
         ...(canRevealMcAccount ? {
           mcUsername: decryptedCreds?.username || getBotUsername(worker) || '',
           mcPassword: decryptedCreds?.password || ''
@@ -1774,12 +1740,12 @@ function createUserApi({
     }
   });
 
-  // 13. PROXY TEST & SETTINGS (Admin or bot-owning user with allowAccountChange !== false, SSRF-protected)
+  // 13. PROXY TEST & SETTINGS (ADMIN-ONLY)
   router.post('/bot/:id/proxy/test', requireSession, async (req, res) => {
     const perm = await checkBotPermissionAsync(req, req.params.id);
     if (!perm.allowed) return res.status(perm.status).json({ ok: false, error: perm.error, ...(perm.code ? { code: perm.code } : {}) });
     if (!canManageBotProxy(req.managerAuthSession)) {
-      return res.status(403).json({ ok: false, error: 'Gói dịch vụ của bạn không cho phép kiểm tra cấu hình Proxy.' });
+      return res.status(403).json({ ok: false, error: 'Chỉ Quản trị viên (ADMIN) mới có quyền kiểm tra cấu hình Proxy.' });
     }
 
     let proxyUrl = '';
@@ -1812,7 +1778,7 @@ function createUserApi({
     const perm = await checkBotPermissionAsync(req, req.params.id);
     if (!perm.allowed) return res.status(perm.status).json({ ok: false, error: perm.error, ...(perm.code ? { code: perm.code } : {}) });
     if (!canManageBotProxy(req.managerAuthSession)) {
-      return res.status(403).json({ ok: false, error: 'Gói dịch vụ của bạn không cho phép xem cấu hình Proxy.' });
+      return res.status(403).json({ ok: false, error: 'Chỉ Quản trị viên (ADMIN) mới có quyền xem cấu hình Proxy.' });
     }
 
     return res.json({ ok: true, proxy: resolveAdminProxyObject(perm.worker) });
@@ -1822,7 +1788,7 @@ function createUserApi({
     const perm = await checkBotPermissionAsync(req, req.params.id);
     if (!perm.allowed) return res.status(perm.status).json({ ok: false, error: perm.error, ...(perm.code ? { code: perm.code } : {}) });
     if (!canManageBotProxy(req.managerAuthSession)) {
-      return res.status(403).json({ ok: false, error: 'Gói dịch vụ của bạn không cho phép thay đổi cấu hình Proxy.' });
+      return res.status(403).json({ ok: false, error: 'Chỉ Quản trị viên (ADMIN) mới có quyền cấu hình Proxy.' });
     }
 
     let proxyUrl = '';
@@ -1838,6 +1804,9 @@ function createUserApi({
 
     try {
       await registry.updateProxy(perm.worker.workerId, proxyUrl || null);
+      if (proxyUrl && typeof store?.getSetting === 'function' && typeof store?.setSetting === 'function') {
+        await proxyVault.importProxies({ proxy: proxyUrl }).catch(() => {});
+      }
       if (store && typeof store.addAudit === 'function') {
         const actorRole = req.managerAuthSession.role === 'admin' ? 'admin' : 'user';
         await store.addAudit({
@@ -1915,7 +1884,7 @@ function createUserApi({
 
       if (patch.proxy !== undefined || patch.proxyUrl !== undefined) {
         if (!canManageBotProxy(req.managerAuthSession)) {
-          return res.status(403).json({ ok: false, error: 'Gói dịch vụ của bạn không cho phép thay đổi cấu hình Proxy.' });
+          return res.status(403).json({ ok: false, error: 'Chỉ Quản trị viên (ADMIN) mới có quyền cấu hình Proxy.' });
         }
         const rawProxy = patch.proxy !== undefined ? patch.proxy : patch.proxyUrl;
         const parsedProxyUrl = resolveProxyInputWithSavedPassword(rawProxy, worker);

@@ -691,36 +691,62 @@ class SupabaseAdapter {
     }
 
     async fetchManagerAuthorization(tokenHash) {
-        if (!this.isEnabled() || !tokenHash) return { ok: false, error: 'Supabase session store chưa sẵn sàng.' };
-        try {
-            const data = await this.callRpc('read_manager_authorization', { p_token_hash: String(tokenHash) }, 6000);
-            const result = Array.isArray(data) ? data[0] : data;
-            if (result?.ok !== true) return { ok: false, error: 'Không thể xác minh phiên đăng nhập trên Supabase.' };
-            const sessionRow = result.session;
-            const userRow = result.user;
-            return {
-                ok: true,
-                session: sessionRow ? {
-                    tokenHash: String(sessionRow.token_hash || ''), userId: String(sessionRow.user_id || ''),
-                    username: String(sessionRow.username || ''), role: normalizeManagerRole(sessionRow.role),
-                    assignedBotIds: Array.isArray(sessionRow.assigned_bot_ids) ? sessionRow.assigned_bot_ids.map((id) => String(id).trim()).filter(Boolean) : [],
-                    expiresAt: Number(sessionRow.expires_at || 0), planName: String(sessionRow.plan_name || 'Gói thường'),
-                    allowAccountChange: sessionRow.allow_account_change !== false, status: String(sessionRow.status || 'active')
-                } : null,
-                user: userRow ? {
-                    id: String(userRow.id || ''), username: String(userRow.username || ''), status: String(userRow.status || 'active'),
-                    assignedBotIds: Array.isArray(userRow.assigned_bot_ids) ? userRow.assigned_bot_ids.map((id) => String(id).trim()).filter(Boolean) : [],
-                    expiresAt: userRow.expires_at || null, planName: String(userRow.plan_name || 'Gói thường'),
-                    isPermanent: Boolean(userRow.is_permanent === true),
-                    allowAccountChange: userRow.allow_account_change !== false, lockReason: String(userRow.lock_reason || ''),
-                    botCount: (userRow.bot_count !== undefined && userRow.bot_count !== null && Number.isFinite(Number(userRow.bot_count)))
-                      ? Math.max(Array.isArray(userRow.assigned_bot_ids) ? userRow.assigned_bot_ids.length : 0, Math.trunc(Number(userRow.bot_count)))
-                      : Math.max(1, Array.isArray(userRow.assigned_bot_ids) ? userRow.assigned_bot_ids.length : 0)
-                } : null
-            };
-        } catch (err) {
-            return { ok: false, error: err.message || 'Không thể xác minh phiên đăng nhập trên Supabase.' };
+        if (!this.isEnabled() || !tokenHash) return { ok: false, transient: false, error: 'Supabase session store chưa sẵn sàng.' };
+        const delays = [0, 150, 350];
+        let lastErr = null;
+        let lastResult = null;
+        for (let attempt = 0; attempt < delays.length; attempt++) {
+            if (delays[attempt] > 0) {
+                await new Promise((resolve) => {
+                    const t = setTimeout(resolve, delays[attempt]);
+                    t.unref?.();
+                });
+            }
+            try {
+                const data = await this.callRpc('read_manager_authorization', { p_token_hash: String(tokenHash) }, 7000);
+                const result = Array.isArray(data) ? data[0] : data;
+                lastResult = result;
+                if (result?.authorized === false) {
+                    return { ok: true, session: null, user: null, reason: result.reason || 'unauthorized' };
+                }
+                if (result?.ok === true) {
+                    const sessionRow = result.session;
+                    const userRow = result.user;
+                    const normalizedRole = normalizeManagerRole(sessionRow?.role);
+                    return {
+                        ok: true,
+                        session: sessionRow ? {
+                            tokenHash: String(sessionRow.token_hash || ''), userId: String(sessionRow.user_id || ''),
+                            username: String(sessionRow.username || ''), role: normalizedRole,
+                            isPermanent: normalizedRole === 'admin',
+                            assignedBotIds: Array.isArray(sessionRow.assigned_bot_ids) ? sessionRow.assigned_bot_ids.map((id) => String(id).trim()).filter(Boolean) : [],
+                            expiresAt: Number(sessionRow.expires_at || 0), planName: String(sessionRow.plan_name || 'Gói thường'),
+                            allowAccountChange: sessionRow.allow_account_change !== false, status: String(sessionRow.status || 'active')
+                        } : null,
+                        user: userRow ? {
+                            id: String(userRow.id || ''), username: String(userRow.username || ''), status: String(userRow.status || 'active'),
+                            assignedBotIds: Array.isArray(userRow.assigned_bot_ids) ? userRow.assigned_bot_ids.map((id) => String(id).trim()).filter(Boolean) : [],
+                            expiresAt: userRow.expires_at || null, planName: String(userRow.plan_name || 'Gói thường'),
+                            isPermanent: Boolean(userRow.is_permanent === true),
+                            allowAccountChange: userRow.allow_account_change !== false, lockReason: String(userRow.lock_reason || ''),
+                            botCount: (userRow.bot_count !== undefined && userRow.bot_count !== null && Number.isFinite(Number(userRow.bot_count)))
+                              ? Math.max(Array.isArray(userRow.assigned_bot_ids) ? userRow.assigned_bot_ids.length : 0, Math.trunc(Number(userRow.bot_count)))
+                              : Math.max(1, Array.isArray(userRow.assigned_bot_ids) ? userRow.assigned_bot_ids.length : 0)
+                        } : null
+                    };
+                }
+                if (result?.error === 'INVALID_TOKEN_HASH') {
+                    return { ok: true, session: null, user: null, reason: 'invalid_token_hash' };
+                }
+            } catch (err) {
+                lastErr = err;
+            }
         }
+        return {
+            ok: false,
+            transient: true,
+            error: lastErr?.message || lastResult?.error || 'Không thể xác minh phiên đăng nhập trên Supabase.'
+        };
     }
 
     async fetchUserAuthorization(userId, username) {
@@ -1448,6 +1474,28 @@ class SupabaseAdapter {
             return res.ok;
         } catch (err) {
             console.error('[SUPABASE] Lỗi đồng bộ sessions:', err.message);
+            return false;
+        }
+    }
+
+    async touchManagerSession(tokenHash, newExpiresAt) {
+        if (!this.isEnabled() || !tokenHash || !Number.isFinite(Number(newExpiresAt))) return false;
+        try {
+            const res = await this.fetchWithRetry(
+                `${this.url}/rest/v1/manager_sessions?token_hash=eq.${encodeURIComponent(String(tokenHash))}`,
+                {
+                    method: 'PATCH',
+                    headers: this.getHeaders({ Prefer: 'return=minimal' }),
+                    body: JSON.stringify({
+                        expires_at: Math.trunc(Number(newExpiresAt)),
+                        updated_at: new Date().toISOString()
+                    })
+                },
+                { timeoutMs: 5000, maxRetries: 1 }
+            );
+            await res?.body?.cancel?.().catch(() => {});
+            return Boolean(res?.ok);
+        } catch (_) {
             return false;
         }
     }

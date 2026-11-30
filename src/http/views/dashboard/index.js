@@ -29,6 +29,7 @@ const SCRIPT_FILES = [
   'scripts/04-fleet-and-admin-modals.js',
   'scripts/05-detail-gui-and-logs.js',
   'scripts/06-detail-inventory-sched.js',
+  'scripts/06b-admin-stats-and-proxies.js',
   'scripts/07-rewards-supabase-boot.js'
 ];
 

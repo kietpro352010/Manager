@@ -1358,3 +1358,181 @@ body.cosmic-mode-off .app-cosmic-canvas,
 body.cosmic-mode-off .app-cosmic-nebula {
   display: none !important;
 }
+
+/* ==========================================================================
+   ADMIN ANALYTICS (#statsPage) & PROXY VAULT (#proxyManagementPage)
+   ========================================================================== */
+.stats-range-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.stats-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+@media (max-width: 1120px) {
+  .stats-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .stats-kpi-grid { grid-template-columns: 1fr; }
+}
+.stats-kpi-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-left: 3px solid var(--accent);
+}
+.stats-kpi-card.is-green { border-left-color: #10b981; }
+.stats-kpi-card.is-amber { border-left-color: #f59e0b; }
+.stats-kpi-card.is-purple { border-left-color: #8b5cf6; }
+.stats-kpi-card.is-blue { border-left-color: #0ea5e9; }
+.stats-kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.stats-kpi-value {
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+.stats-kpi-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+.stats-chart-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  position: relative;
+}
+.stats-chart-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.stats-chart-container {
+  width: 100%;
+  overflow-x: auto;
+}
+.stats-chart-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.stats-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.stats-legend-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  display: inline-block;
+}
+.stats-svg-chart {
+  width: 100%;
+  min-width: 520px;
+  height: auto;
+  display: block;
+}
+.stats-chart-tooltip {
+  position: absolute;
+  top: 56px;
+  right: 18px;
+  z-index: 5;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-lg);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.stats-chart-tooltip strong {
+  color: var(--text-primary);
+  margin-bottom: 2px;
+}
+.stats-num-cell {
+  font-variant-numeric: tabular-nums;
+}
+.stats-cell-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.stats-muted-italic {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-style: italic;
+}
+.stats-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.stats-pill.is-green { background: rgba(16, 185, 129, 0.14); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); }
+.stats-pill.is-amber { background: rgba(245, 158, 11, 0.14); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); }
+.stats-pill.is-red { background: rgba(239, 68, 68, 0.14); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); }
+.stats-pill.is-purple { background: rgba(139, 92, 246, 0.16); color: #c4b5fd; border: 1px solid rgba(139, 92, 246, 0.32); }
+.stats-pill.is-blue { background: rgba(56, 189, 248, 0.14); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3); }
+.proxy-bot-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  margin: 2px 2px 0 0;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}
+.proxy-auth-pill {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.proxy-bot-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #64748b;
+  flex-shrink: 0;
+}
+.proxy-bot-dot.is-on {
+  background: #10b981;
+}

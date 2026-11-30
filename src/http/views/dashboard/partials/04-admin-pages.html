@@ -347,6 +347,224 @@
       <div id="backupTotalCount" style="color:var(--muted);font-size:12px;">Tổng cộng: 0 bản sao lưu (Tối đa 30)</div>
     </div>
   </section>
+
+  <!-- DEDICATED FULL-PAGE ADMIN ANALYTICS & STATISTICS SECTION -->
+  <section id="statsPage" class="full-page-section hidden">
+    <div class="full-page-header">
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <button type="button" class="small" onclick="navigateTo('dashboard')">← Về Dashboard</button>
+        <div>
+          <h2 class="full-page-title">Thống kê &amp; Phân tích vận hành</h2>
+          <div class="full-page-subtitle" id="statsGeneratedAt">Theo dõi vượt Link4M, nhập Key, biểu đồ thời gian và chi tiết từng tài khoản</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <div class="stats-range-group" id="statsRangeGroup" role="group" aria-label="Khoảng thời gian biểu đồ">
+          <button type="button" class="filter-chip" id="statsDays7" aria-pressed="false" onclick="setAdminStatsRange(7)">7 ngày</button>
+          <button type="button" class="filter-chip active" id="statsDays14" aria-pressed="true" onclick="setAdminStatsRange(14)">14 ngày</button>
+          <button type="button" class="filter-chip" id="statsDays30" aria-pressed="false" onclick="setAdminStatsRange(30)">30 ngày</button>
+          <button type="button" class="filter-chip" id="statsDays90" aria-pressed="false" onclick="setAdminStatsRange(90)">90 ngày</button>
+        </div>
+        <button type="button" class="small" onclick="exportAdminStatsCsv()">Xuất CSV</button>
+        <button type="button" class="small" onclick="refreshAdminStatsPage()">↻ Làm mới</button>
+      </div>
+    </div>
+
+    <div class="stats-kpi-grid">
+      <div class="stats-kpi-card is-green">
+        <div class="stats-kpi-head">
+          <span class="stats-kpi-label">Vượt Link4M thành công</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+        </div>
+        <div class="stats-kpi-value" id="statsKpiLinkCompleted">0</div>
+        <div class="stats-kpi-sub" id="statsKpiLinkSub">Đang tải...</div>
+      </div>
+
+      <div class="stats-kpi-card is-amber">
+        <div class="stats-kpi-head">
+          <span class="stats-kpi-label">Lượt nhập Key gia hạn</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+        </div>
+        <div class="stats-kpi-value" id="statsKpiKeyRedemptions">0</div>
+        <div class="stats-kpi-sub" id="statsKpiKeySub">Đang tải...</div>
+      </div>
+
+      <div class="stats-kpi-card is-purple">
+        <div class="stats-kpi-head">
+          <span class="stats-kpi-label">Tài khoản &amp; Phiên thiết bị</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+        </div>
+        <div class="stats-kpi-value" id="statsKpiUsersTotal">0</div>
+        <div class="stats-kpi-sub" id="statsKpiUsersSub">Đang tải...</div>
+      </div>
+
+      <div class="stats-kpi-card is-blue">
+        <div class="stats-kpi-head">
+          <span class="stats-kpi-label">Đội hình Bot &amp; Proxy</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+        </div>
+        <div class="stats-kpi-value" id="statsKpiBotsOnline">0 / 0</div>
+        <div class="stats-kpi-sub" id="statsKpiBotsSub">Đang tải...</div>
+      </div>
+    </div>
+
+    <div class="stats-chart-card">
+      <div class="stats-chart-header">
+        <div>
+          <h3 style="margin:0;font-size:14.5px;color:var(--text-primary);">Biểu đồ xu hướng theo ngày</h3>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;">Thống kê lượt vượt link thành công, lượt mở link, nhập key và tài khoản mới</div>
+        </div>
+        <div class="stats-range-group" id="statsChartSeriesGroup" role="group" aria-label="Chọn chuỗi dữ liệu">
+          <button type="button" class="filter-chip active" id="statsSeriesAll" aria-pressed="true" onclick="setAdminStatsSeries('all')">Tất cả</button>
+          <button type="button" class="filter-chip" id="statsSeriesLinkOk" aria-pressed="false" onclick="setAdminStatsSeries('linkOk')">Link4M OK</button>
+          <button type="button" class="filter-chip" id="statsSeriesLinkTry" aria-pressed="false" onclick="setAdminStatsSeries('linkTry')">Mở Link4M</button>
+          <button type="button" class="filter-chip" id="statsSeriesKeys" aria-pressed="false" onclick="setAdminStatsSeries('keys')">Nhập Key</button>
+          <button type="button" class="filter-chip" id="statsSeriesUsers" aria-pressed="false" onclick="setAdminStatsSeries('users')">User mới</button>
+        </div>
+      </div>
+      <div id="statsChartTooltip" class="stats-chart-tooltip hidden" role="status"></div>
+      <div id="statsChartContainer" class="stats-chart-container"></div>
+    </div>
+
+    <div class="mgmt-filter-bar mgmt-filter-bar-inline" style="margin-top:16px;">
+      <div class="mgmt-search-wrap">
+        <input type="search" id="statsAccountSearch" placeholder="Tìm tài khoản, tên Discord, Bot ID, IP..." class="search-box mgmt-search-input" oninput="debounceStatsAccountFilter()">
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <select id="statsAccountStatusFilter" class="audit-select" aria-label="Lọc trạng thái tài khoản" onchange="renderAdminStatsAccounts()">
+          <option value="all">Tất cả trạng thái</option>
+          <option value="active">Đang hoạt động</option>
+          <option value="lifetime">VIP Vĩnh viễn</option>
+          <option value="expired">Hết hạn</option>
+          <option value="disabled">Tạm khóa</option>
+          <option value="online_session">Có phiên đăng nhập</option>
+        </select>
+        <select id="statsAccountSort" class="audit-select" aria-label="Sắp xếp bảng thống kê" onchange="renderAdminStatsAccounts()">
+          <option value="link4m_desc">Vượt link nhiều nhất</option>
+          <option value="keys_desc">Nhập Key nhiều nhất</option>
+          <option value="hours_desc">Giờ cộng Link4M cao nhất</option>
+          <option value="bots_desc">Nhiều Bot nhất</option>
+          <option value="sessions_desc">Nhiều thiết bị nhất</option>
+          <option value="login_desc">Đăng nhập gần nhất</option>
+        </select>
+        <span id="statsAccountCountLabel" style="font-size:12px;color:var(--muted);padding:0 4px;">0 tài khoản</span>
+      </div>
+    </div>
+
+    <div class="user-table-wrap" tabindex="0" role="region" aria-label="Bảng thống kê từng tài khoản">
+      <table class="user-table">
+        <thead>
+          <tr>
+            <th style="min-width:170px;">Tài khoản &amp; Discord</th>
+            <th style="min-width:165px;">Gói &amp; Hạn thuê</th>
+            <th style="min-width:160px;">Vượt Link4M</th>
+            <th style="min-width:95px;">Nhập Key</th>
+            <th style="min-width:150px;">Bot IDs</th>
+            <th style="min-width:165px;">Thiết bị &amp; IP</th>
+            <th style="text-align:right;min-width:95px;">Chi tiết</th>
+          </tr>
+        </thead>
+        <tbody id="statsAccountTableBody">
+          <tr><td colspan="7" style="text-align:center;padding:28px;color:var(--muted);">Đang tải thống kê tài khoản...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- DEDICATED FULL-PAGE ADMIN PROXY VAULT SECTION -->
+  <section id="proxyManagementPage" class="full-page-section hidden">
+    <div class="full-page-header">
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <button type="button" class="small" onclick="navigateTo('dashboard')">← Về Dashboard</button>
+        <div>
+          <h2 class="full-page-title">Kho lưu trữ &amp; Điều phối Proxy (Admin)</h2>
+          <div class="full-page-subtitle">Proxy SOCKS5 chỉ dùng riêng cho kết nối tới máy chủ Minecraft (không dùng cho Web Manager). Nhập .txt/.csv/.json, chỉnh sửa, test và tick gán nhiều Bot (theo Bot ID).</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button type="button" class="small" onclick="exportVaultProxiesTxt('colon')">Xuất .txt (ip:port:user:pass)</button>
+        <button type="button" class="small" onclick="exportVaultProxiesTxt('url')">Xuất .txt (URL)</button>
+        <button type="button" class="small" onclick="refreshAdminProxiesPage()">↻ Làm mới</button>
+      </div>
+    </div>
+
+    <div class="stats-kpi-grid" style="margin-bottom:16px;">
+      <div class="stats-kpi-card is-blue">
+        <div class="stats-kpi-head"><span class="stats-kpi-label">Tổng Proxy đã lưu</span></div>
+        <div class="stats-kpi-value" id="proxyStatTotal">0</div>
+      </div>
+      <div class="stats-kpi-card is-green">
+        <div class="stats-kpi-head"><span class="stats-kpi-label">Proxy đang gắn Bot</span></div>
+        <div class="stats-kpi-value" id="proxyStatAssigned">0</div>
+      </div>
+      <div class="stats-kpi-card is-amber">
+        <div class="stats-kpi-head"><span class="stats-kpi-label">Proxy dự phòng (chưa gán)</span></div>
+        <div class="stats-kpi-value" id="proxyStatUnassigned">0</div>
+      </div>
+      <div class="stats-kpi-card is-purple">
+        <div class="stats-kpi-head"><span class="stats-kpi-label">Bot đang dùng Proxy</span></div>
+        <div class="stats-kpi-value" id="proxyStatProxiedBots">0 / 0</div>
+      </div>
+    </div>
+
+    <div class="create-key-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+        <div>
+          <h4 style="margin:0;font-size:14px;color:var(--text-primary);font-weight:600;">Nhập danh sách Proxy (Hỗ trợ đa định dạng SOCKS5)</h4>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;">Hỗ trợ: <code>ip:port:user:pass</code>, <code>user:pass@ip:port</code>, <code>socks5://user:pass@ip:port</code>, <code>ip:port</code>, dấu phân tách <code>| ; ,</code> hoặc tải tệp <code>.txt / .csv / .json</code>.</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <label for="proxyFileUploadInput" class="small secondary" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:8px;border:1px solid var(--border-strong);background:var(--surface-soft);color:var(--text-primary);margin:0;">
+            Tải file .txt / .csv / .json
+          </label>
+          <input type="file" id="proxyFileUploadInput" accept=".txt,.csv,.json,.list,.conf,text/plain" style="display:none;" onchange="handleProxyFileUpload(event)">
+          <span id="proxyFileNameBadge" style="font-size:11.5px;color:var(--muted);">Chưa chọn tệp</span>
+        </div>
+      </div>
+      <textarea id="proxyBatchTextarea" rows="4" placeholder="Ví dụ mỗi dòng một Proxy:&#10;103.152.112.5:1080:user1:pass1 # Proxy VN 1&#10;user2:pass2@45.77.10.22:1080&#10;socks5://8.8.4.4:1080&#10;198.51.100.12|1080|u3|p3" oninput="updateProxyBatchPreview()" style="width:100%;box-sizing:border-box;font-family:var(--font-mono);font-size:12.5px;background:var(--bg-input);border:1px solid var(--border);color:var(--text);border-radius:8px;padding:10px 12px;"></textarea>
+      <div style="display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:10px;">
+        <div style="display:flex;gap:8px;align-items:center;flex:1;min-width:220px;flex-wrap:wrap;">
+          <input type="text" id="proxyImportNoteInput" placeholder="Ghi chú chung (VD: Proxy SG cụm 1)..." style="flex:1;min-width:190px;max-width:340px;">
+          <span id="proxyImportParsePreview" style="font-size:12px;color:var(--muted);">Hỗ trợ .txt, .csv, .json hoặc dán trực tiếp nhiều dòng</span>
+        </div>
+        <button type="button" id="proxyImportBtn" class="primary" onclick="submitImportProxiesToVault()">Lưu vào Kho Proxy</button>
+      </div>
+    </div>
+
+    <div class="mgmt-filter-bar mgmt-filter-bar-inline">
+      <div class="mgmt-search-wrap">
+        <input type="search" id="proxyVaultSearchInput" placeholder="Tìm Host, Port, Username, Ghi chú hoặc Bot ID..." class="search-box mgmt-search-input" oninput="renderProxyVaultTable()">
+      </div>
+      <div class="mgmt-filter-chips" role="group" aria-label="Lọc danh sách Proxy">
+        <button type="button" class="filter-chip active" id="proxyFilterAll" aria-pressed="true" onclick="setProxyVaultFilter('all')">Tất cả</button>
+        <button type="button" class="filter-chip" id="proxyFilterAssigned" aria-pressed="false" onclick="setProxyVaultFilter('assigned')">Đang gán Bot</button>
+        <button type="button" class="filter-chip" id="proxyFilterUnassigned" aria-pressed="false" onclick="setProxyVaultFilter('unassigned')">Chưa gán</button>
+        <button type="button" class="filter-chip" id="proxyFilterError" aria-pressed="false" onclick="setProxyVaultFilter('error')">Lỗi kết nối</button>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" id="proxyTestAllBtn" class="small" onclick="testAllVaultProxies()">Kiểm tra tất cả</button>
+        <button type="button" id="proxyBulkDeleteBtn" class="small danger" disabled onclick="bulkDeleteSelectedProxies()">Xóa đã chọn</button>
+      </div>
+    </div>
+
+    <div class="user-table-wrap" tabindex="0" role="region" aria-label="Bảng kho lưu trữ Proxy">
+      <table class="user-table">
+        <thead>
+          <tr>
+            <th style="width:36px;"><input type="checkbox" id="proxySelectAllChk" aria-label="Chọn tất cả Proxy đang hiển thị" onchange="toggleSelectAllProxies(this.checked)"></th>
+            <th style="min-width:200px;">Proxy SOCKS5</th>
+            <th style="min-width:140px;">Ghi chú</th>
+            <th style="min-width:120px;">Trạng thái Test</th>
+            <th style="min-width:210px;">Bot đang gán (theo ID)</th>
+            <th style="min-width:190px;text-align:right;">Thao tác</th>
+          </tr>
+        </thead>
+        <tbody id="proxyVaultTableBody">
+          <tr><td colspan="6" style="text-align:center;padding:28px;color:var(--muted);">Đang tải kho Proxy...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
   </main>
 
   <div class="app-footer">

@@ -1278,6 +1278,8 @@ body.sidebar-collapsed .sidebar-nav-btn[data-tooltip]:hover::after {
 #homePage,
 #detailPage,
 #userManagementPage,
+#statsPage,
+#proxyManagementPage,
 #auditPage,
 #backupPage {
   width: 100%;
@@ -1540,6 +1542,12 @@ body.sidebar-collapsed .sidebar-nav-btn[data-tooltip]:hover::after {
   border-color: #4ade80 !important;
   color: #15803d !important;
 }
+:root[data-theme="moonlight"] .stats-pill.is-green { color: #047857; background: #ecfdf5; border-color: #6ee7b7; }
+:root[data-theme="moonlight"] .stats-pill.is-amber { color: #b45309; background: #fffbeb; border-color: #fcd34d; }
+:root[data-theme="moonlight"] .stats-pill.is-red { color: #b91c1c; background: #fef2f2; border-color: #fca5a5; }
+:root[data-theme="moonlight"] .stats-pill.is-purple { color: #6d28d9; background: #f5f3ff; border-color: #c4b5fd; }
+:root[data-theme="moonlight"] .stats-pill.is-blue,
+:root[data-theme="moonlight"] .proxy-bot-chip { color: #0369a1; background: #e0f2fe; border-color: #7dd3fc; }
 
 body.user-mode .fleet-welcome-actions {
   display: none !important;
@@ -1616,6 +1624,8 @@ body.user-mode .fleet-welcome-actions {
   #homePage,
   #detailPage,
   #userManagementPage,
+  #statsPage,
+  #proxyManagementPage,
   #auditPage,
   #backupPage {
     padding: 16px 14px 28px;

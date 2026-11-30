@@ -417,7 +417,7 @@ function renderBotDetail({ user, worker, notice = '', isExecuting = false, maint
     `${state.emoji} ${botName.toUpperCase()} — CHI TIẾT BOT`,
     descText,
     state.color
-  ).setFooter({ text: 'KBOT Cloud 24/7 • Đổi nick Minecraft / Proxy / Lịch treo trên Web Manager' });
+  ).setFooter({ text: 'KBOT Cloud 24/7 • Đổi nick Minecraft / Lịch treo trên Web Manager' });
 
   if (user?.role === 'admin') {
     detailEmbed.addFields({ name: '🖥️ Nền tảng lưu trữ', value: '`' + provider + '`', inline: true });

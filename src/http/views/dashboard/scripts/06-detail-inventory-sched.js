@@ -1021,8 +1021,8 @@ function renderDetailProxy(proxy) {
 // tải chi tiết proxy (host/port/username + mật khẩu masked) từ GET /settings 1 lần khi mở bot (BW-02).
 let _loadedAdminSettingsBotId = null;
 async function loadFullSettingsForAdmin(force = false) {
-  const canManageProxy = currentUser?.role === 'admin' || currentUser?.allowAccountChange !== false;
-  if (!currentUser || !canManageProxy || selectedBotId === null) return;
+  const canLoadPrivateSettings = currentUser?.role === 'admin' || currentUser?.allowAccountChange !== false;
+  if (!currentUser || !canLoadPrivateSettings || selectedBotId === null) return;
   const targetId = String(selectedBotId);
   if (!force && _loadedAdminSettingsBotId === targetId) return;
   _loadedAdminSettingsBotId = targetId;
@@ -1030,7 +1030,7 @@ async function loadFullSettingsForAdmin(force = false) {
     const data = await detailGet('/settings');
     if (String(selectedBotId) !== targetId) return;
     const settings = data?.settings || data || {};
-    if (settings.proxy) renderDetailProxy(settings.proxy);
+    if (currentUser?.role === 'admin' && settings.proxy) renderDetailProxy(settings.proxy);
     const sp = document.getElementById('detailSpawnCommands');
     if (sp && !detailSettingsDirty && typeof settings.spawnCommands === 'string') sp.value = settings.spawnCommands;
   } catch (_) {

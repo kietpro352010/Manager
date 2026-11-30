@@ -469,11 +469,16 @@
         <button type="button" id="saveDetailBotSchedulesButton" class="primary compact-save" onclick="saveDetailBotSchedules()">Lưu hẹn giờ Bot</button>
       </div>
 
-      <!-- PANEL CẤU HÌNH PROXY RIÊNG -->
-      <div class="panel" id="detailProxyPanel">
+      <!-- PANEL CẤU HÌNH PROXY RIÊNG (CHỈ ADMIN) -->
+      <div class="panel admin-only" id="detailProxyPanel">
         <div class="chat-title-row">
-          <h3>Cấu hình Proxy riêng</h3>
+          <h3>Cấu hình Proxy riêng (Admin)</h3>
           <span id="detailProxyBadge" class="capacity-badge" style="background:var(--surface-soft);color:var(--muted);">TẮT</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
+          <input id="detailProxyQuickPaste" type="text" placeholder="Dán nhanh: ip:port:user:pass hoặc socks5://..." autocomplete="off" style="flex:1;min-width:180px;">
+          <button type="button" class="small" onclick="applyDetailProxyQuickPaste()">Điền nhanh</button>
+          <button type="button" class="small" onclick="navigateTo('proxies')">Kho Proxy</button>
         </div>
         <div class="setting-list" style="margin-bottom:12px;">
           <label class="check-row">

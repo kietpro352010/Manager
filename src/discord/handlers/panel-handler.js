@@ -644,6 +644,57 @@ async function getUserBots(user, services, maintenance = null) {
   return allWorkers.filter((w) => checkBotOwnership(user, w.workerId, w, allWorkers));
 }
 
+const _profileCacheTouchMap = new Map();
+const PROFILE_CACHE_TOUCH_TTL_MS = 10 * 60 * 1000;
+
+async function persistInteractionDiscordProfile(services, interaction, { force = false } = {}) {
+  try {
+    const discordId = String(interaction?.user?.id || '').trim();
+    if (!/^\d{17,22}$/.test(discordId)) return;
+    if (typeof services?.accessStore?.getSetting !== 'function' || typeof services?.accessStore?.setSetting !== 'function') return;
+
+    const now = Date.now();
+    if (!force) {
+      const lastTouch = _profileCacheTouchMap.get(discordId) || 0;
+      if (now - lastTouch < PROFILE_CACHE_TOUCH_TTL_MS) return;
+    }
+    if (_profileCacheTouchMap.size > 1500) _profileCacheTouchMap.clear();
+    _profileCacheTouchMap.set(discordId, now);
+
+    const discordUsername = String(interaction?.user?.username || '').trim();
+    const rawNick = String(interaction?.member?.nickname || interaction?.member?.nick || '').trim();
+    const rawMemberDisplay = String(interaction?.member?.displayName || '').trim();
+    const rawGlobal = String(interaction?.user?.globalName || interaction?.user?.displayName || '').trim();
+    const discordDisplayName = String(rawNick || rawMemberDisplay || rawGlobal || discordUsername || '').trim();
+    if (!discordUsername && !discordDisplayName) return;
+
+    const existing = await services.accessStore.getSetting('discord_profiles_cache').catch(() => null);
+    const cacheObj = (existing && typeof existing === 'object' && !Array.isArray(existing)) ? { ...existing } : {};
+    const prev = cacheObj[discordId];
+    const isServerNickname = Boolean(rawNick || (rawMemberDisplay && rawMemberDisplay !== rawGlobal && rawMemberDisplay !== discordUsername));
+    if (
+      prev &&
+      prev.discordUsername === discordUsername &&
+      prev.discordDisplayName === discordDisplayName &&
+      Boolean(prev.isServerNickname) === isServerNickname
+    ) {
+      return;
+    }
+    cacheObj[discordId] = {
+      discordUsername,
+      discordDisplayName,
+      isServerNickname,
+      updatedAt: new Date(now).toISOString()
+    };
+    const keys = Object.keys(cacheObj);
+    if (keys.length > 1500) {
+      keys.sort((a, b) => Date.parse(cacheObj[a]?.updatedAt || 0) - Date.parse(cacheObj[b]?.updatedAt || 0));
+      for (let i = 0; i < keys.length - 1500; i++) delete cacheObj[keys[i]];
+    }
+    await services.accessStore.setSetting('discord_profiles_cache', cacheObj).catch(() => null);
+  } catch (_) {}
+}
+
 async function handlePanelInteraction(interaction, services) {
   // Reject DM interactions unconditionally and enforce allowed guild fail-closed (DISCORD-01)
   if (!interaction?.guildId) {
@@ -653,6 +704,8 @@ async function handlePanelInteraction(interaction, services) {
     });
     return;
   }
+
+  void persistInteractionDiscordProfile(services, interaction);
 
   const effectiveGuildId = await resolveAllowedGuildId(services, interaction);
   if (!effectiveGuildId || interaction.guildId !== effectiveGuildId) {
@@ -743,6 +796,7 @@ async function handlePanelInteraction(interaction, services) {
         resetUsernameRateLimit(cleanUsername);
         try {
           await services.accessStore.linkDiscord(discordUserId, 'admin', 'admin');
+          void persistInteractionDiscordProfile(services, interaction, { force: true });
         } catch (linkErr) {
           return safeReply(interaction, {
             embeds: [
@@ -875,6 +929,7 @@ async function handlePanelInteraction(interaction, services) {
     const canonicalUserId = user.id || user.userId || user.username;
     try {
       await services.accessStore.linkDiscord(discordUserId, user.username, canonicalUserId);
+      void persistInteractionDiscordProfile(services, interaction, { force: true });
     } catch (linkErr) {
       return safeReply(interaction, {
         embeds: [

@@ -117,7 +117,8 @@ const {
   hashSessionToken,
   parseCookies,
   getRequestManagerSessionToken,
-  isHttps
+  isHttps,
+  serializeCookie
 } = require('./routes/auth-api');
 const { resolveClientIp, isTrustedProxyRequest } = require('../services/captcha');
 
@@ -643,6 +644,14 @@ function createApp({
   }
 
   const READ_POLL_AUTH_CACHE_TTL_MS = Math.max(0, Number(config?.sessionAuthCacheTtlMs ?? 30000) || 0);
+  const TRANSIENT_AUTH_GRACE_MS = 5 * 60 * 1000;
+  const rememberSessionTtlMs = (Number.isSafeInteger(Number(config?.webSessionTtlHours)) && Number(config.webSessionTtlHours) > 0)
+    ? Number(config.webSessionTtlHours) * 3600 * 1000
+    : (Number.isSafeInteger(Number(config?.sessionTtlDays)) && Number(config.sessionTtlDays) > 0
+      ? Number(config.sessionTtlDays) * 24 * 3600 * 1000
+      : 30 * 24 * 3600 * 1000);
+  const slidingExtendThresholdMs = Math.min(12 * 3600 * 1000, Math.floor(rememberSessionTtlMs * 0.25));
+
   function isCacheablePollRead(req) {
     if (req.method !== 'GET' || READ_POLL_AUTH_CACHE_TTL_MS <= 0) return false;
     const p = String(req.path || '');
@@ -654,6 +663,7 @@ function createApp({
     Promise.resolve((async () => {
     req.managerAuthChecked = true;
     req.managerAuthSession = null;
+    req.managerAuthTransientError = false;
 
     if (isBotSecretRequest(req) ||
         req.path.startsWith('/api/worker/') ||
@@ -671,6 +681,7 @@ function createApp({
     const cachedSession = activeSessions.get(tokenHash) || null;
     const useDbAuth = typeof store.adapter?.fetchManagerAuthorization === 'function' &&
       (typeof store.adapter.isEnabled !== 'function' || store.adapter.isEnabled());
+    const isAuthoritativeAuthProbe = req.path === '/api/auth/me';
     const isEnvAdminCached = Boolean(
       cachedSession &&
       cachedSession.role === 'admin' &&
@@ -699,35 +710,68 @@ function createApp({
       }
       session = cachedSession;
     } else if (useDbAuth) {
+      let transientFailure = false;
       try {
         const authData = await store.adapter.fetchManagerAuthorization(tokenHash);
-        const dbSession = authData?.ok ? authData.session : null;
-        const dbUser = authData?.ok ? authData.user : null;
+        if (!authData || authData.ok !== true) {
+          transientFailure = Boolean(authData?.transient);
+        } else {
+          const dbSession = authData.session;
+          const dbUser = authData.user;
 
-        if (dbSession && Number(dbSession.expiresAt) > Date.now()) {
-          if (dbSession.role === 'admin') {
-            session = { ...dbSession, _authVerifiedAt: Date.now() };
-            cacheSession(tokenHash, session);
-          } else if (
-            dbUser &&
-            String(dbUser.status || '').toLowerCase() !== 'disabled' &&
-            (!dbUser.id || !dbSession.userId || String(dbUser.id) === String(dbSession.userId)) &&
-            (!dbUser.username || !dbSession.username || String(dbUser.username).toLowerCase() === String(dbSession.username).toLowerCase())
-          ) {
-            // read_manager_authorization already returned the authoritative fresh DB user row;
-            // no redundant store.getAccess(bypassCache: true) query needed!
-            const maintenance = await getMaintenanceState(store);
-            const candidate = { ...dbSession, _authVerifiedAt: Date.now() };
-            applyFreshAccessToSession(candidate, dbUser, maintenance);
-            session = candidate;
+          if (dbSession && Number(dbSession.expiresAt) > Date.now()) {
+            const inferredRemember = cachedSession?.rememberMe !== undefined
+              ? cachedSession.rememberMe
+              : ((Number(dbSession.expiresAt) - Date.now()) > (24 * 3600 * 1000 + 60000));
+            if (dbSession.role === 'admin') {
+              session = {
+                ...dbSession,
+                rememberMe: inferredRemember,
+                _lastExtendedAt: cachedSession?._lastExtendedAt || 0,
+                _authVerifiedAt: Date.now()
+              };
+              cacheSession(tokenHash, session);
+            } else if (
+              dbUser &&
+              String(dbUser.status || '').toLowerCase() !== 'disabled' &&
+              (!dbUser.id || !dbSession.userId || String(dbUser.id) === String(dbSession.userId)) &&
+              (!dbUser.username || !dbSession.username || String(dbUser.username).toLowerCase() === String(dbSession.username).toLowerCase())
+            ) {
+              // read_manager_authorization already returned the authoritative fresh DB user row;
+              // no redundant store.getAccess(bypassCache: true) query needed!
+              const maintenance = await getMaintenanceState(store);
+              const candidate = {
+                ...dbSession,
+                rememberMe: inferredRemember,
+                _lastExtendedAt: cachedSession?._lastExtendedAt || 0,
+                _authVerifiedAt: Date.now()
+              };
+              applyFreshAccessToSession(candidate, dbUser, maintenance);
+              session = candidate;
+            }
           }
         }
       } catch (_) {
+        transientFailure = true;
         session = null;
       }
 
       if (session) {
         cacheSession(tokenHash, session);
+      } else if (transientFailure) {
+        const nowMs = Date.now();
+        const verifiedAnchor = Number(cachedSession?._authVerifiedAt || cachedSession?.createdAt || 0);
+        if (
+          !isAuthoritativeAuthProbe &&
+          cachedSession &&
+          Number(cachedSession.expiresAt) > nowMs &&
+          verifiedAnchor > 0 &&
+          (nowMs - verifiedAnchor) <= TRANSIENT_AUTH_GRACE_MS
+        ) {
+          session = cachedSession;
+        } else {
+          req.managerAuthTransientError = true;
+        }
       } else {
         activeSessions.delete(tokenHash);
         if (cachedSession && typeof store.invalidateUserCache === 'function') {
@@ -764,8 +808,14 @@ function createApp({
             session = cachedSession;
           }
         } catch (_) {
-          activeSessions.delete(tokenHash);
-          session = null;
+          const nowMs = Date.now();
+          const verifiedAnchor = Number(cachedSession._authVerifiedAt || cachedSession.createdAt || 0);
+          if (!isAuthoritativeAuthProbe && verifiedAnchor > 0 && (nowMs - verifiedAnchor) <= TRANSIENT_AUTH_GRACE_MS) {
+            session = cachedSession;
+          } else {
+            req.managerAuthTransientError = true;
+            session = null;
+          }
         }
       } else {
         if (cachedSession.role !== 'admin' && !cachedSession.isPermanent) {
@@ -778,6 +828,33 @@ function createApp({
     }
 
     if (session) {
+      // Sliding session renewal for persistent ("rememberMe") sessions
+      const nowMs = Date.now();
+      const canSlideRenew = Boolean(
+        session.rememberMe !== false &&
+        Number.isFinite(Number(session.expiresAt)) &&
+        Number(session.expiresAt) > nowMs &&
+        (nowMs - Number(session._lastExtendedAt || session.createdAt || 0)) > 10 * 60 * 1000 &&
+        (Number(session.expiresAt) - nowMs) < (rememberSessionTtlMs - slidingExtendThresholdMs)
+      );
+      if (canSlideRenew) {
+        session.expiresAt = nowMs + rememberSessionTtlMs;
+        session._lastExtendedAt = nowMs;
+        cacheSession(tokenHash, session);
+        if (useDbAuth && typeof store.adapter?.touchManagerSession === 'function') {
+          void store.adapter.touchManagerSession(tokenHash, session.expiresAt).catch(() => {});
+        }
+        const cookies = parseCookies(req);
+        if (req.method === 'GET' && cookies.kingmc_mgr_session && !_res.headersSent) {
+          _res.setHeader(
+            'Set-Cookie',
+            serializeCookie('kingmc_mgr_session', rawToken, {
+              maxAge: Math.floor(rememberSessionTtlMs / 1000),
+              secure: isHttps(req, config?.publicBaseUrl)
+            })
+          );
+        }
+      }
       req.managerAuthSession = session;
       if (
         managerRuntimeSettings &&

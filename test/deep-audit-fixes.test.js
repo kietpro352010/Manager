@@ -900,13 +900,13 @@ test('DA-P1-03: User API settings unpack, proxy admin-only, inventory 409 hoist,
     });
     assert.strictEqual((await registry.bootstrap('bot-a')).settings.spawnCommands, '/home\n/afk');
 
-    // 2. Proxy route allowed for regular bot-owning user (allowAccountChange !== false -> 200), blocked when allowAccountChange === false (403), allowed for admin (200), preserves saved password when left blank
+    // 2. Proxy route blocked for regular user (403), allowed with object payload for admin (200), preserves saved password when left blank
     const userProxyRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-a/proxy`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ proxy: { enabled: true, protocol: 'socks5', host: '8.8.4.4', port: 1080 } })
     });
-    assert.strictEqual(userProxyRes.status, 200);
+    assert.strictEqual(userProxyRes.status, 403);
 
     userRec.allowAccountChange = false;
     const restrictedProxyRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-a/proxy`, {

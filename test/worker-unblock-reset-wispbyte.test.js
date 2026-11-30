@@ -439,7 +439,7 @@ test('WISPBYTE-MON-02: WispbyteKeepAliveManager alerts Admin when panel ping ret
   assert.strictEqual(sentAlerts[0].event, 'wispbyte_panel_unavailable');
 });
 
-test('RESET-UI-CSS-01: reset mode radios exclude 100% text-input stretch and #detailProxyPanel is visible for users', () => {
+test('RESET-UI-CSS-01: reset mode radios exclude 100% text-input stretch and #detailProxyPanel is admin-only', () => {
   const dashDir = path.join(__dirname, '../src/http/views/dashboard');
   const baseCss = fs.readFileSync(path.join(dashDir, 'styles/01-tokens-and-base.css'), 'utf8');
   const modalCss = fs.readFileSync(path.join(dashDir, 'styles/03-modals-and-profile.css'), 'utf8');
@@ -453,11 +453,10 @@ test('RESET-UI-CSS-01: reset mode radios exclude 100% text-input stretch and #de
   assert.match(modalCss, /\.reset-mode-option\s+input\[type="radio"\]\s*\{[\s\S]*width:\s*16px;[\s\S]*height:\s*16px;/);
   assert.match(modalsHtml, /class="modal-card reset-modal-card"/);
   assert.match(modalsHtml, /class="reset-mode-list"/);
-  assert.match(detailHtml, /<div class="panel" id="detailProxyPanel">/);
-  assert.doesNotMatch(detailHtml, /class="panel admin-only" id="detailProxyPanel"/);
+  assert.match(detailHtml, /class="panel admin-only" id="detailProxyPanel"/);
 });
 
-test('USER-PROXY-01: bot-owning user can configure/test/clear SOCKS5 proxy while SSRF & restricted users are blocked', async () => {
+test('USER-PROXY-01: proxy routes & settings stay hidden from non-admin users while Admin can configure/test/clear SOCKS5 proxy', async () => {
   const supabase = createMockSupabaseClient();
   const workerStore = new SupabaseWorkerStore(supabase, { cacheTtlMs: 0 });
   const accessStore = new SupabaseDashboardStore(supabase);
@@ -504,7 +503,38 @@ test('USER-PROXY-01: bot-owning user can configure/test/clear SOCKS5 proxy while
 
   const srv = await startTestServer(app);
   try {
-    // 1. User saves public SOCKS5 proxy on own bot (200)
+    // 1. Regular user (even owning bot + allowAccountChange=true) is blocked from proxy routes & proxy settings
+    const userSaveRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ proxy: { enabled: true, protocol: 'socks5', host: '8.8.4.4', port: 1080, username: 'u1', password: 'pw1' } })
+    });
+    assert.strictEqual(userSaveRes.status, 403);
+
+    const userGetRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy`);
+    assert.strictEqual(userGetRes.status, 403);
+
+    const userTestRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy/test`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ proxy: { host: '8.8.4.4', port: 1080 }, skipTcpProbe: true })
+    });
+    assert.strictEqual(userTestRes.status, 403);
+
+    const userPatchSettingsRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/settings`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ proxy: { enabled: true, protocol: 'socks5', host: '8.8.4.4', port: 1080 } })
+    });
+    assert.strictEqual(userPatchSettingsRes.status, 403);
+
+    const userSettingsRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/settings`);
+    assert.strictEqual(userSettingsRes.status, 200);
+    const userSettingsJson = await userSettingsRes.json();
+    assert.strictEqual(userSettingsJson.settings.proxy, null);
+
+    // 2. Admin can configure, inspect (without leaking password), test, and clear SOCKS5 proxy while SSRF is blocked
+    sessionState = { userId: 'admin', username: 'admin', role: 'admin', status: 'active', expiresAt: Date.now() + 86400000 };
     const saveRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -512,7 +542,6 @@ test('USER-PROXY-01: bot-owning user can configure/test/clear SOCKS5 proxy while
     });
     assert.strictEqual(saveRes.status, 200);
 
-    // 2. GET /proxy and GET /settings return host/port/username with password omitted (hasPassword: true, password: undefined)
     const getProxyRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy`);
     assert.strictEqual(getProxyRes.status, 200);
     const getProxyJson = await getProxyRes.json();
@@ -528,7 +557,6 @@ test('USER-PROXY-01: bot-owning user can configure/test/clear SOCKS5 proxy while
     assert.strictEqual(getSettingsJson.settings.proxy.hasPassword, true);
     assert.strictEqual(getSettingsJson.settings.proxy.password, undefined);
 
-    // 3. POST /proxy/test succeeds on valid host with skipTcpProbe
     const testRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy/test`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -536,7 +564,6 @@ test('USER-PROXY-01: bot-owning user can configure/test/clear SOCKS5 proxy while
     });
     assert.strictEqual(testRes.status, 200);
 
-    // 4. SSRF private IP blocked (400)
     const ssrfRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -544,25 +571,6 @@ test('USER-PROXY-01: bot-owning user can configure/test/clear SOCKS5 proxy while
     });
     assert.strictEqual(ssrfRes.status, 400);
 
-    // 5. Unassigned bot blocked (403)
-    const otherRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-other/proxy`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ proxy: { enabled: true, protocol: 'socks5', host: '8.8.4.4', port: 1080 } })
-    });
-    assert.strictEqual(otherRes.status, 403);
-
-    // 6. User with allowAccountChange: false blocked (403)
-    sessionState = { ...sessionState, allowAccountChange: false };
-    const blockedRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ proxy: { enabled: false } })
-    });
-    assert.strictEqual(blockedRes.status, 403);
-
-    // 7. Re-enabling allowAccountChange allows clearing proxy (200)
-    sessionState = { ...sessionState, allowAccountChange: true };
     const clearRes = await fetch(`${srv.baseUrl}/api/manager/bot/bot-uproxy-1/proxy`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

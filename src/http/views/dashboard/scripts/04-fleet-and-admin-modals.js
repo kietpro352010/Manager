@@ -675,7 +675,7 @@ function computeBotCardSig(b, sharedCtx) {
     b.health, b.food ?? null, b.totemCount, Math.floor(Number(b.uptimeSeconds || 0) / 60),
     posStr, b.ecoMode, b.settings?.ecoMode, b.settings?.autoTotem, b.settings?.antiHungry, b.settings?.antiAfkKick,
     b.rentable, b.assignedUsername, b.assignedPlan || '',
-    b.lastError, b.lastKickReason, b.ipAddress, b.tags, actionStamp,
+    b.lastError, b.lastKickReason, b.ipAddress, !!(b.proxyEnabled || b.settings?.proxyEnabled), b.tags, actionStamp,
     b.hostHardware?.botRssMb ?? b.hardware?.botRamMb ?? null,
     b.hostHardware?.cpuPercent ?? b.hardware?.hostCpuPercent ?? null,
     ctx.role, ctx.expKey, ctx.maintKey
@@ -1804,12 +1804,12 @@ lastPositionHistoryFetchedAt=0;
 
     selectedBotId=null;
     const pageParam = String(url.searchParams.get('page') || '').trim().toLowerCase();
-    if (['users', 'audit', 'backup'].includes(pageParam) && typeof navigateTo === 'function') {
+    if (['users', 'stats', 'proxies', 'audit', 'backup'].includes(pageParam) && typeof navigateTo === 'function') {
       navigateTo(pageParam, { skipHistory: true });
       return true;
     }
     document.getElementById('detailPage').classList.add('hidden');
-    ['userManagementPage', 'auditPage', 'backupPage'].forEach((pid) => {
+    ['userManagementPage', 'statsPage', 'proxyManagementPage', 'auditPage', 'backupPage'].forEach((pid) => {
       const el = document.getElementById(pid);
       if (el) el.classList.add('hidden');
     });

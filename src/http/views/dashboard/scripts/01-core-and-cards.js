@@ -55,6 +55,13 @@ let _detailActionFeedback = null;
 let _detailActionClearTimer = null;
 const _detailSessionTrailMap = new Map();
 
+function formatAdminBotId(botOrId) {
+  const id = (botOrId && typeof botOrId === 'object') ? (botOrId.workerId ?? botOrId.id ?? '') : botOrId;
+  const s = String(id ?? '').trim();
+  return s ? ('ID: ' + s) : 'ID: --';
+}
+window.formatAdminBotId = formatAdminBotId;
+
 function announceGlobalStatus(message) {
   if (typeof document === 'undefined') return;
   const el = document.getElementById('globalActionLiveRegion');
@@ -448,13 +455,13 @@ async function requestJson(url, options = {}) {
   }
   try {
     const response = await fetch(url, requestOptions);
-    if (response.status === 401) {
-      return { ok: false, status: 401, data: { error: 'Phiên đăng nhập hết hạn hoặc chưa đăng nhập.' } };
-    }
     const text = await response.text();
     let data = {};
     try { data = text ? JSON.parse(text) : {}; }
     catch (_) { data = { raw: text }; }
+    if (response.status === 401 && !data?.transient) {
+      return { ok: false, status: 401, data: { error: data?.error || 'Phiên đăng nhập hết hạn hoặc chưa đăng nhập.' } };
+    }
     return { ok: response.ok, status: response.status, data };
   } catch (err) {
     return { ok: false, status: 0, data: { error: err && err.name === 'AbortError' ? 'Request web quá thời gian chờ.' : (err.message || 'Không thể kết nối web tổng.') } };
@@ -1274,6 +1281,7 @@ function botCardHtml(bot) {
     ? ' is-card-expired is-card-maintenance'
     : (isCardLocked ? (' is-card-expired ' + (userExp.inGracePeriod ? 'grace-period' : 'grace-expired')) : '');
 
+  const cardTitle = isAdmin ? ('ID: ' + id) : String(bot.label || ('Bot ' + idStr));
   return '<div class="bot-card ' + statusGlowClass + lockedCardClasses + '" data-bot-id="' + escapeHtml(id) + '" tabindex="0" draggable="' + (isAdmin ? 'true' : 'false') + '" ' +
     (isAdmin ? 'ondragstart="startBotDrag(event,' + escapeHtml(idArg) + ')" ondragover="allowBotDrop(event)" ondrop="dropBot(event,' + escapeHtml(idArg) + ')" ondragend="endBotDrag(event)"' : '') +
     ' onkeydown="handleBotCardKeydown(event, this.dataset.botId)" onclick="openBot(this.dataset.botId)">' +
@@ -1282,8 +1290,8 @@ function botCardHtml(bot) {
     '<div class="bot-card-topbar">' +
       '<div class="bot-card-title-group">' +
         '<span class="bot-id-chip">#' + escapeHtml(idStr) + '</span>' +
-        '<h2 class="bot-card-name" title="' + escapeHtml(bot.label) + '">' + escapeHtml(bot.label) + '</h2>' +
-        '<button type="button" class="bot-mini-btn btn-rename-alias" data-bot-id="' + escapeHtml(id) + '" data-bot-label="' + escapeHtml(bot.label) + '" ' + cardDisabledAttr + (isCardLocked ? cardDisabledStyle + cardDisabledTitle : 'title="Đổi tên / Ghi chú hiển thị"') + ' onclick="event.stopPropagation(); handleRenameClick(this)">✏️</button>' +
+        '<h2 class="bot-card-name" title="' + escapeHtml(cardTitle) + '">' + escapeHtml(cardTitle) + '</h2>' +
+        (!isAdmin ? '<button type="button" class="bot-mini-btn btn-rename-alias" data-bot-id="' + escapeHtml(id) + '" data-bot-label="' + escapeHtml(bot.label) + '" ' + cardDisabledAttr + (isCardLocked ? cardDisabledStyle + cardDisabledTitle : 'title="Đổi tên / Ghi chú hiển thị"') + ' onclick="event.stopPropagation(); handleRenameClick(this)">✏️</button>' : '') +
       '</div>' +
       (isAdmin ?
         '<div class="bot-card-admin-actions" onclick="event.stopPropagation()">' +
@@ -1313,8 +1321,8 @@ function botCardHtml(bot) {
       '<div class="bot-ingame-user" title="Nhân vật Minecraft ingame">' +
         '<span class="ingame-name">Nhân vật: ' + escapeHtml(username) + '</span>' +
       '</div>' +
-      (isAdmin ? ('<div class="bot-ip-pill btn-copy-bot-ip" data-ip="' + escapeHtml(ipDisplay) + '" title="Click để sao chép IP Bot: ' + escapeHtml(ipDisplay) + '" style="cursor:pointer;">' +
-        '<span>IP: ' + escapeHtml(ipDisplay) + '</span>' +
+      (isAdmin ? ('<div class="bot-ip-pill btn-copy-bot-ip" data-ip="' + escapeHtml(ipDisplay) + '" title="' + escapeHtml((bot.proxyEnabled || bot.settings?.proxyEnabled) ? ('IP kết nối Server (Proxy SOCKS5): ' + ipDisplay) : ('IP kết nối Server: ' + ipDisplay)) + '" style="cursor:pointer;">' +
+        '<span>IP: ' + escapeHtml(ipDisplay) + ((bot.proxyEnabled || bot.settings?.proxyEnabled) && ipDisplay !== '--' ? ' (Proxy)' : '') + '</span>' +
         (ipDisplay !== '--' ? '<button type="button" class="btn-copy-bot-ip bot-mini-btn" data-ip="' + escapeHtml(ipDisplay) + '" title="Sao chép IP bot" style="padding:1px 5px;font-size:10px;margin-left:4px;cursor:pointer;">Chép</button>' : '') +
       '</div>') : '') +
     '</div>' +
@@ -1769,7 +1777,7 @@ async function saveEditBot(){
       if (detailBot && String(detailBot.workerId||detailBot.id) === id) {
         detailBot.label = data.alias || label || ('bot' + id);
         const titleEl = document.getElementById('detailTitle');
-        if (titleEl) titleEl.textContent = detailBot.label;
+        if (titleEl) titleEl.textContent = currentUser?.role === 'admin' ? ('ID: ' + id) : detailBot.label;
       }
     } else {
       const payload = { url, label, tags, rentable };
@@ -1792,7 +1800,7 @@ async function saveEditBot(){
       if (detailBot && String(detailBot.workerId||detailBot.id) === id && data.bot?.label) {
         detailBot.label = data.bot.label;
         const titleEl = document.getElementById('detailTitle');
-        if (titleEl) titleEl.textContent = detailBot.label;
+        if (titleEl) titleEl.textContent = currentUser?.role === 'admin' ? ('ID: ' + id) : detailBot.label;
       }
     }
     closeEditBotModal();
@@ -1825,7 +1833,7 @@ async function loadAdminCredentials(){
       const card = document.createElement('div');
       card.className = 'credential-card';
       const title = document.createElement('strong');
-      title.textContent = bot.label || ('Bot ' + bot.id);
+      title.textContent = 'ID: ' + String(bot.workerId || bot.id);
       card.appendChild(title);
       if (bot.ok) {
         const rowUser = document.createElement('div'); rowUser.className = 'credential-row';

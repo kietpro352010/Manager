@@ -37,6 +37,14 @@
         <svg class="sb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         <span class="sidebar-nav-label">Người dùng &amp; Key</span>
       </button>
+      <button type="button" class="sidebar-nav-btn admin-only" data-sidebar-page="stats" data-tooltip="Thống kê hệ thống" onclick="navigateTo('stats'); closeMobileSidebar();">
+        <svg class="sb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+        <span class="sidebar-nav-label">Thống kê</span>
+      </button>
+      <button type="button" class="sidebar-nav-btn admin-only" data-sidebar-page="proxies" data-tooltip="Kho lưu trữ Proxy" onclick="navigateTo('proxies'); closeMobileSidebar();">
+        <svg class="sb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <span class="sidebar-nav-label">Quản lý Proxy</span>
+      </button>
       <button type="button" class="sidebar-nav-btn admin-only" data-sidebar-page="audit" data-tooltip="Nhật ký Audit" onclick="navigateTo('audit'); closeMobileSidebar();">
         <svg class="sb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
         <span class="sidebar-nav-label">Nhật ký Audit</span>
@@ -130,6 +138,12 @@
         <button type="button" class="nav-pill-btn admin-only" id="navPillUsers" onclick="navigateTo('users')">
           Người dùng &amp; Key
         </button>
+        <button type="button" class="nav-pill-btn admin-only" id="navPillStats" onclick="navigateTo('stats')">
+          Thống kê
+        </button>
+        <button type="button" class="nav-pill-btn admin-only" id="navPillProxies" onclick="navigateTo('proxies')">
+          Kho Proxy
+        </button>
         <button type="button" class="nav-pill-btn admin-only" id="navPillAudit" onclick="navigateTo('audit')">
           Nhật ký Audit
         </button>
@@ -202,6 +216,24 @@
               <div class="menu-text">
                 <strong>Người dùng &amp; Key</strong>
                 <small>Cấp quyền, gia hạn và khóa tài khoản</small>
+              </div>
+            </button>
+            <button type="button" class="big-tab-item admin-only" onclick="navigateTo('stats'); closeGlobalProfileDropdown();">
+              <span class="menu-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+              </span>
+              <div class="menu-text">
+                <strong>Thống kê hệ thống</strong>
+                <small>Biểu đồ vượt link, nhập key và từng tài khoản</small>
+              </div>
+            </button>
+            <button type="button" class="big-tab-item admin-only" onclick="navigateTo('proxies'); closeGlobalProfileDropdown();">
+              <span class="menu-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+              </span>
+              <div class="menu-text">
+                <strong>Kho quản lý Proxy</strong>
+                <small>Nhập .txt đa định dạng và tick gán nhiều bot</small>
               </div>
             </button>
             <button type="button" class="big-tab-item admin-only" onclick="navigateTo('audit'); closeGlobalProfileDropdown();">

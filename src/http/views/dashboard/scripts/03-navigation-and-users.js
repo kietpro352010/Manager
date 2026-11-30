@@ -11,7 +11,7 @@ let currentNavPage = 'dashboard';
 
 // Điều hướng trang lớn (Full-Page Navigation Router)
 function navigateTo(pageName, options = {}) {
-  if (pageName === 'users' || pageName === 'audit' || pageName === 'backup') {
+  if (pageName === 'users' || pageName === 'stats' || pageName === 'proxies' || pageName === 'audit' || pageName === 'backup') {
     if (!currentUser || currentUser.role !== 'admin') {
       pageName = 'dashboard';
     }
@@ -22,6 +22,8 @@ function navigateTo(pageName, options = {}) {
   const pages = {
     dashboard: document.getElementById('homePage'),
     users: document.getElementById('userManagementPage'),
+    stats: document.getElementById('statsPage'),
+    proxies: document.getElementById('proxyManagementPage'),
     audit: document.getElementById('auditPage'),
     backup: document.getElementById('backupPage'),
     detail: document.getElementById('detailPage')
@@ -30,6 +32,8 @@ function navigateTo(pageName, options = {}) {
   const navPills = {
     dashboard: document.getElementById('navPillHome'),
     users: document.getElementById('navPillUsers'),
+    stats: document.getElementById('navPillStats'),
+    proxies: document.getElementById('navPillProxies'),
     audit: document.getElementById('navPillAudit'),
     backup: document.getElementById('navPillBackup')
   };
@@ -45,7 +49,7 @@ function navigateTo(pageName, options = {}) {
     const url = new URL(window.location.href);
     url.searchParams.delete('bot');
     url.searchParams.delete('botUrl');
-    if (['users', 'audit', 'backup'].includes(pageName)) {
+    if (['users', 'stats', 'proxies', 'audit', 'backup'].includes(pageName)) {
       url.searchParams.set('page', pageName);
     } else {
       url.searchParams.delete('page');
@@ -72,6 +76,10 @@ function navigateTo(pageName, options = {}) {
     refreshHome();
   } else if (pageName === 'users') {
     refreshUserManagementPage();
+  } else if (pageName === 'stats') {
+    if (typeof refreshAdminStatsPage === 'function') refreshAdminStatsPage();
+  } else if (pageName === 'proxies') {
+    if (typeof refreshAdminProxiesPage === 'function') refreshAdminProxiesPage();
   } else if (pageName === 'audit') {
     refreshAuditLogs(1);
   } else if (pageName === 'backup') {
@@ -951,9 +959,9 @@ function renderUserTable() {
     const discordId = String(u.discordUserId || u.discord_user_id || '').trim();
     const dDisplay = String(u.discordDisplayName || '').trim();
     const dUsername = String(u.discordUsername || '').trim();
-    const discordLabelText = (dDisplay && dUsername && dDisplay.toLowerCase() !== dUsername.toLowerCase())
+    const discordLabelText = (dDisplay && dUsername)
       ? (dDisplay + ' (@' + dUsername + ')')
-      : (dDisplay || (dUsername ? ('@' + dUsername) : ('ID: ' + discordId)));
+      : (dUsername ? ('@' + dUsername) : (dDisplay || ('ID: ' + discordId)));
     const discordBadge = discordId
       ? '<div class="discord-link-row">' +
           '<span>💬 Discord:</span> ' +
@@ -1055,7 +1063,7 @@ function renderUserTable() {
       ? assignedIds.map(id => {
           const workerId = String(id);
           const b = userManagementAvailableBots.find(x => String(x.workerId||x.id) === workerId);
-          const name = b ? b.label : ('Bot #' + workerId);
+          const name = 'ID: ' + workerId;
           const mcUser = b ? (b.botMinecraftUser || b.username || '') : '';
           const mcUserBadge = mcUser
             ? '<span style="font-family:var(--font-mono);font-size:10px;color:#cbd5e1;background:rgba(255,255,255,0.08);padding:1px 5px;border-radius:3px;margin-left:4px;border:1px solid rgba(255,255,255,0.12);" title="Tên tài khoản Minecraft của Bot">IGN: ' + escapeHtml(mcUser) + '</span>'
@@ -1372,7 +1380,7 @@ function renderUserFormBotsCheckboxes(selectedIds, targetUserId) {
     const owner = userManagementBotOwnership[botId] || b.currentOwner;
     const isOccupiedByOther = owner && owner.userId && (!targetUserId || String(owner.userId) !== String(targetUserId));
 
-    const displayName = b.label || ('Bot #' + (b.botNumber || botId));
+    const displayName = 'ID: ' + botId;
     const nonRentableBadge = b.rentable === false ? '<span style="font-size:10px;color:#f87171;margin-left:4px;font-weight:600;">[Không cho thuê]</span>' : '';
     if (isOccupiedByOther) {
       return '<label class="bot-check-item bot-occupied" style="position:relative;">' +

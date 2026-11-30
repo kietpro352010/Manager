@@ -10,6 +10,7 @@ const {
   isStoredCredentialCiphertext
 } = require('../../utils/secrets');
 const { validateSafeBotUrl } = require('../../services/proxy-validation');
+const { createProxyVaultService } = require('../../services/proxy-vault');
 const { isWispbyteControlPanelUrl } = require('../../utils/http');
 const { resolveClientIp } = require('../../services/captcha');
 const { resolveRequestOrigin, DEFAULT_PUBLIC_MANAGER_URL } = require('../../config/host-runtime');
@@ -175,49 +176,15 @@ function createAdminApi({
   getEventLoopLagSnapshot = null
 }) {
   const discordProfileCache = new Map();
-  const DISCORD_PROFILE_HIT_TTL_MS = 10 * 60 * 1000;
-  const DISCORD_PROFILE_MISS_TTL_MS = 2 * 60 * 1000;
+  const DISCORD_PROFILE_HIT_TTL_MS = 30 * 60 * 1000;
+  const DISCORD_PROFILE_MISS_TTL_MS = 20 * 1000;
   const DISCORD_PROFILE_CACHE_MAX = 1000;
+  let discordRestGuildCache = { guildId: '', fetchedAt: 0, members: new Map() };
 
-  async function resolveDiscordProfile(discordId) {
-    const id = String(discordId || '').trim();
-    if (!id || !/^\d{17,20}$/.test(id)) {
-      return { discordUsername: '', discordDisplayName: '' };
-    }
+  function setDiscordMemCache(id, profile) {
     const now = Date.now();
-    const cached = discordProfileCache.get(id);
-    if (cached && now < cached.expiresAt) {
-      return cached.profile;
-    }
-
-    const client = discordClient || adminNotifier?.client || null;
-    if (!client) {
-      return { discordUsername: '', discordDisplayName: '' };
-    }
-
-    let resolvedUser = client.users?.cache?.get?.(id) || null;
-    if (!resolvedUser && typeof client.users?.fetch === 'function') {
-      let timer = null;
-      try {
-        resolvedUser = await Promise.race([
-          Promise.resolve(client.users.fetch(id)).catch(() => null),
-          new Promise((resolve) => {
-            timer = setTimeout(() => resolve(null), 1500);
-            timer.unref?.();
-          })
-        ]);
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-    }
-
-    const discordUsername = String(resolvedUser?.username || '').trim();
-    const discordDisplayName = String(
-      resolvedUser?.globalName || resolvedUser?.displayName || resolvedUser?.username || ''
-    ).trim();
-    const profile = { discordUsername, discordDisplayName };
-    const ttl = (discordUsername || discordDisplayName) ? DISCORD_PROFILE_HIT_TTL_MS : DISCORD_PROFILE_MISS_TTL_MS;
-
+    const hasData = Boolean(profile && (profile.discordUsername || profile.discordDisplayName));
+    const ttl = hasData ? DISCORD_PROFILE_HIT_TTL_MS : DISCORD_PROFILE_MISS_TTL_MS;
     if (!discordProfileCache.has(id) && discordProfileCache.size >= DISCORD_PROFILE_CACHE_MAX) {
       for (const [k, entry] of discordProfileCache.entries()) {
         if (now >= entry.expiresAt) discordProfileCache.delete(k);
@@ -229,18 +196,307 @@ function createAdminApi({
       }
     }
     discordProfileCache.set(id, { profile, expiresAt: now + ttl });
-    return profile;
+  }
+
+  function extractProfileFromMember(member, fallbackProfile = null) {
+    if (!member) return null;
+    const u = member.user || {};
+    const discordUsername = String(u.username || fallbackProfile?.discordUsername || '').trim();
+    const rawNick = String(member.nickname || member.nick || '').trim();
+    const rawMemberDisplay = String(member.displayName || '').trim();
+    const rawGlobal = String(u.globalName || u.global_name || u.displayName || '').trim();
+    const discordDisplayName = String(
+      rawNick || rawMemberDisplay || rawGlobal || discordUsername || fallbackProfile?.discordDisplayName || ''
+    ).trim();
+    if (!discordUsername && !discordDisplayName) return null;
+    return {
+      discordUsername,
+      discordDisplayName,
+      isServerNickname: Boolean(rawNick || (rawMemberDisplay && rawMemberDisplay !== rawGlobal && rawMemberDisplay !== discordUsername))
+    };
   }
 
   async function resolveDiscordProfilesMap(discordIds) {
-    const uniqueIds = [...new Set(discordIds.map((x) => String(x || '').trim()).filter((x) => /^\d{17,20}$/.test(x)))];
+    const uniqueIds = [...new Set(discordIds.map((x) => String(x || '').trim()).filter((x) => /^\d{17,22}$/.test(x)))];
     const map = new Map();
-    const CONCURRENCY = 6;
-    for (let i = 0; i < uniqueIds.length; i += CONCURRENCY) {
-      const batch = uniqueIds.slice(i, i + CONCURRENCY);
-      const profiles = await Promise.all(batch.map((id) => resolveDiscordProfile(id)));
-      batch.forEach((id, idx) => map.set(id, profiles[idx]));
+    if (!uniqueIds.length) return map;
+
+    const now = Date.now();
+    const pendingIds = [];
+    for (const id of uniqueIds) {
+      const cached = discordProfileCache.get(id);
+      if (cached && now < cached.expiresAt && (cached.profile?.discordUsername || cached.profile?.discordDisplayName)) {
+        map.set(id, cached.profile);
+      } else {
+        pendingIds.push(id);
+      }
     }
+    if (!pendingIds.length) return map;
+
+    const persistedRaw = typeof store?.getSetting === 'function'
+      ? await store.getSetting('discord_profiles_cache').catch(() => null)
+      : null;
+    const persisted = (persistedRaw && typeof persistedRaw === 'object' && !Array.isArray(persistedRaw))
+      ? { ...persistedRaw }
+      : {};
+
+    const client = discordClient || adminNotifier?.client || null;
+    const stillMissing = new Set(pendingIds);
+
+    // Tier 1: Discord Gateway Guild Member Cache + Batch Fetch (captures Server Nicknames)
+    if (client?.guilds?.cache) {
+      const guildsList = [];
+      const primaryGuildId = String(config?.discordGuildId || '').trim();
+      if (primaryGuildId && typeof client.guilds.cache.get === 'function') {
+        const g = client.guilds.cache.get(primaryGuildId);
+        if (g) guildsList.push(g);
+      }
+      if (typeof client.guilds.cache.values === 'function') {
+        for (const g of client.guilds.cache.values()) {
+          if (g && !guildsList.includes(g)) guildsList.push(g);
+        }
+      }
+      for (const guild of guildsList) {
+        if (!stillMissing.size) break;
+        const needFetch = [];
+        for (const id of stillMissing) {
+          const member = guild.members?.cache?.get?.(id) || null;
+          const prof = extractProfileFromMember(member, persisted[id]);
+          if (prof) {
+            map.set(id, prof);
+            setDiscordMemCache(id, prof);
+            stillMissing.delete(id);
+          } else {
+            needFetch.push(id);
+          }
+        }
+        if (needFetch.length && typeof guild.members?.fetch === 'function') {
+          let timer = null;
+          try {
+            const fetched = await Promise.race([
+              Promise.resolve(guild.members.fetch({ user: needFetch.slice(0, 100), time: 3500 })).catch(() => null),
+              new Promise((resolve) => {
+                timer = setTimeout(() => resolve(null), 4000);
+                timer.unref?.();
+              })
+            ]);
+            if (fetched && typeof fetched.get === 'function') {
+              for (const id of [...stillMissing]) {
+                const prof = extractProfileFromMember(fetched.get(id), persisted[id]);
+                if (prof) {
+                  map.set(id, prof);
+                  setDiscordMemCache(id, prof);
+                  stillMissing.delete(id);
+                }
+              }
+            }
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }
+      }
+    }
+
+    // Tier 2: Discord Gateway/Fake Client Users Cache + Fetch Fallback
+    if (stillMissing.size && client?.users) {
+      const targetIds = [...stillMissing];
+      const CONCURRENCY = 4;
+      for (let i = 0; i < targetIds.length; i += CONCURRENCY) {
+        const batch = targetIds.slice(i, i + CONCURRENCY);
+        const results = await Promise.all(batch.map(async (id) => {
+          let resolvedUser = client.users?.cache?.get?.(id) || null;
+          if (!resolvedUser && typeof client.users?.fetch === 'function') {
+            let timer = null;
+            try {
+              resolvedUser = await Promise.race([
+                Promise.resolve(client.users.fetch(id)).catch(() => null),
+                new Promise((resolve) => {
+                  timer = setTimeout(() => resolve(null), 4500);
+                  timer.unref?.();
+                })
+              ]);
+            } finally {
+              if (timer) clearTimeout(timer);
+            }
+          }
+          if (!resolvedUser) return null;
+          const discordUsername = String(resolvedUser.username || '').trim();
+          const saved = persisted[id];
+          const liveGlobal = String(resolvedUser.globalName || resolvedUser.global_name || resolvedUser.displayName || '').trim();
+          const discordDisplayName = (saved?.isServerNickname && saved?.discordDisplayName)
+            ? saved.discordDisplayName
+            : String(liveGlobal || saved?.discordDisplayName || discordUsername || '').trim();
+          if (!discordUsername && !discordDisplayName) return null;
+          return {
+            discordUsername: discordUsername || String(saved?.discordUsername || ''),
+            discordDisplayName,
+            isServerNickname: Boolean(saved?.isServerNickname)
+          };
+        }));
+        batch.forEach((id, idx) => {
+          if (results[idx]) {
+            map.set(id, results[idx]);
+            setDiscordMemCache(id, results[idx]);
+            stillMissing.delete(id);
+          }
+        });
+      }
+    }
+
+    // Tier 3: Direct Discord HTTP REST v10 Fallback (for standby processes or cold gateway)
+    const allowExternalDiscordRest = Boolean(config?.discordToken) && (
+      Boolean(config?.discordApiBaseUrl) ||
+      (config?.nodeEnv !== 'test' && process.env.NODE_ENV !== 'test' && !process.env.NODE_TEST_CONTEXT)
+    );
+    if (stillMissing.size && allowExternalDiscordRest) {
+      const restBase = String(config?.discordApiBaseUrl || 'https://discord.com/api/v10').replace(/\/+$/, '');
+      const restHeaders = {
+        Authorization: `Bot ${config.discordToken}`,
+        Accept: 'application/json'
+      };
+      const restGuildId = String(config?.discordGuildId || '').trim();
+      if (restGuildId) {
+        if (discordRestGuildCache.guildId !== restGuildId || (Date.now() - discordRestGuildCache.fetchedAt) > 5 * 60 * 1000) {
+          try {
+            const gRes = await fetch(`${restBase}/guilds/${encodeURIComponent(restGuildId)}/members?limit=1000`, {
+              headers: restHeaders,
+              signal: AbortSignal.timeout(4500)
+            });
+            if (gRes.ok) {
+              const membersArr = await gRes.json().catch(() => null);
+              if (Array.isArray(membersArr)) {
+                const nextMap = new Map();
+                for (const m of membersArr) {
+                  const uid = String(m?.user?.id || '').trim();
+                  if (!uid) continue;
+                  const prof = extractProfileFromMember({
+                    nickname: m.nick,
+                    user: {
+                      username: m.user?.username,
+                      globalName: m.user?.global_name
+                    }
+                  });
+                  if (prof) nextMap.set(uid, prof);
+                }
+                discordRestGuildCache = { guildId: restGuildId, fetchedAt: Date.now(), members: nextMap };
+              }
+            } else {
+              await gRes.body?.cancel?.().catch(() => {});
+            }
+          } catch (_) {}
+        }
+        for (const id of [...stillMissing]) {
+          const prof = discordRestGuildCache.members.get(id);
+          if (prof) {
+            map.set(id, prof);
+            setDiscordMemCache(id, prof);
+            stillMissing.delete(id);
+          }
+        }
+      }
+
+      if (stillMissing.size) {
+        const restIds = [...stillMissing].slice(0, 12);
+        const CONCURRENCY = 3;
+        for (let i = 0; i < restIds.length; i += CONCURRENCY) {
+          const batch = restIds.slice(i, i + CONCURRENCY);
+          await Promise.all(batch.map(async (id) => {
+            let prof = null;
+            if (restGuildId) {
+              try {
+                const mRes = await fetch(`${restBase}/guilds/${encodeURIComponent(restGuildId)}/members/${encodeURIComponent(id)}`, {
+                  headers: restHeaders,
+                  signal: AbortSignal.timeout(3500)
+                });
+                if (mRes.ok) {
+                  const m = await mRes.json().catch(() => null);
+                  prof = extractProfileFromMember({
+                    nickname: m?.nick,
+                    user: { username: m?.user?.username, globalName: m?.user?.global_name }
+                  });
+                } else {
+                  await mRes.body?.cancel?.().catch(() => {});
+                }
+              } catch (_) {}
+            }
+            if (!prof) {
+              try {
+                const uRes = await fetch(`${restBase}/users/${encodeURIComponent(id)}`, {
+                  headers: restHeaders,
+                  signal: AbortSignal.timeout(3500)
+                });
+                if (uRes.ok) {
+                  const u = await uRes.json().catch(() => null);
+                  if (u && (u.username || u.global_name)) {
+                    const saved = persisted[id];
+                    prof = {
+                      discordUsername: String(u.username || '').trim(),
+                      discordDisplayName: (saved?.isServerNickname && saved?.discordDisplayName)
+                        ? saved.discordDisplayName
+                        : String(u.global_name || saved?.discordDisplayName || u.username || '').trim(),
+                      isServerNickname: Boolean(saved?.isServerNickname)
+                    };
+                  }
+                } else {
+                  await uRes.body?.cancel?.().catch(() => {});
+                }
+              } catch (_) {}
+            }
+            if (prof) {
+              map.set(id, prof);
+              setDiscordMemCache(id, prof);
+              stillMissing.delete(id);
+            }
+          }));
+        }
+      }
+    }
+
+    // Tier 4: Persisted DB cache fallback (never overwrite known good entry with empty miss)
+    let dirtyPersisted = false;
+    const nowIso = new Date().toISOString();
+    for (const id of uniqueIds) {
+      const liveProf = map.get(id);
+      if (liveProf && (liveProf.discordUsername || liveProf.discordDisplayName)) {
+        const prev = persisted[id];
+        if (
+          !prev ||
+          prev.discordUsername !== liveProf.discordUsername ||
+          prev.discordDisplayName !== liveProf.discordDisplayName ||
+          Boolean(prev.isServerNickname) !== Boolean(liveProf.isServerNickname)
+        ) {
+          persisted[id] = {
+            discordUsername: liveProf.discordUsername,
+            discordDisplayName: liveProf.discordDisplayName,
+            isServerNickname: Boolean(liveProf.isServerNickname),
+            updatedAt: nowIso
+          };
+          dirtyPersisted = true;
+        }
+      } else if (persisted[id] && (persisted[id].discordUsername || persisted[id].discordDisplayName)) {
+        const fallbackProf = {
+          discordUsername: String(persisted[id].discordUsername || '').trim(),
+          discordDisplayName: String(persisted[id].discordDisplayName || '').trim(),
+          isServerNickname: Boolean(persisted[id].isServerNickname)
+        };
+        map.set(id, fallbackProf);
+        setDiscordMemCache(id, fallbackProf);
+      } else if (!map.has(id)) {
+        const emptyProf = { discordUsername: '', discordDisplayName: '' };
+        map.set(id, emptyProf);
+        setDiscordMemCache(id, emptyProf);
+      }
+    }
+
+    if (dirtyPersisted && typeof store?.setSetting === 'function') {
+      const pKeys = Object.keys(persisted);
+      if (pKeys.length > 1500) {
+        pKeys.sort((a, b) => Date.parse(persisted[a]?.updatedAt || 0) - Date.parse(persisted[b]?.updatedAt || 0));
+        for (let i = 0; i < pKeys.length - 1500; i++) delete persisted[pKeys[i]];
+      }
+      void store.setSetting('discord_profiles_cache', persisted).catch(() => {});
+    }
+
     return map;
   }
   const router = express.Router();
@@ -571,17 +827,19 @@ function createAdminApi({
       }
 
       await store.setAccess(targetUserId, updateData, req.managerAuthSession.username);
-      const prevBots = new Set(Array.isArray(prevUser?.workerIds) ? prevUser.workerIds.map((w) => String(w).toLowerCase()) : []);
-      const nextBots = Array.isArray(updateData.workerIds) ? new Set(updateData.workerIds.map((w) => String(w).toLowerCase())) : null;
-      const botsRevoked = Boolean(nextBots && [...prevBots].some((w) => !nextBots.has(w)));
       const shouldRevokeSessions = !isCreate && (
         String(updateData.status || '').trim().toLowerCase() === 'disabled' ||
-        updateData.password !== undefined ||
-        updateData.allowAccountChange === false ||
-        botsRevoked
+        updateData.password !== undefined
       );
       if (shouldRevokeSessions) {
         await revokeAllUserSessions(targetUserId, prevUser);
+      } else {
+        if (typeof store.invalidateUserCache === 'function') {
+          store.invalidateUserCache(targetUserId, prevUser?.username || updateData.username || '');
+        }
+        if (typeof resetSessionAuthCache === 'function') {
+          resetSessionAuthCache();
+        }
       }
       const auditDetails = { ...updateData };
       if (auditDetails.password) auditDetails.password = '[REDACTED]';
@@ -649,16 +907,18 @@ function createAdminApi({
           || await store.getAccess?.(id).catch(() => null);
 
         await store.setAccess(id, values, req.managerAuthSession.username);
-        const prevBots = new Set(Array.isArray(prevUser?.workerIds) ? prevUser.workerIds.map((w) => String(w).toLowerCase()) : []);
-        const nextBots = Array.isArray(values.workerIds) ? new Set(values.workerIds.map((w) => String(w).toLowerCase())) : null;
-        const botsRevoked = Boolean(nextBots && [...prevBots].some((w) => !nextBots.has(w)));
         if (
           String(values.status || '').trim().toLowerCase() === 'disabled' ||
-          values.password !== undefined ||
-          values.allowAccountChange === false ||
-          botsRevoked
+          values.password !== undefined
         ) {
           await revokeAllUserSessions(id, prevUser);
+        } else {
+          if (typeof store.invalidateUserCache === 'function') {
+            store.invalidateUserCache(id, prevUser?.username || values.username || '');
+          }
+          if (typeof resetSessionAuthCache === 'function') {
+            resetSessionAuthCache();
+          }
         }
         const auditDetails = { ...values };
         if (auditDetails.password) auditDetails.password = '[REDACTED]';
@@ -3051,6 +3311,560 @@ function createAdminApi({
         reachable: workers.filter((w) => w?.reachable === true).length
       }
     });
+  });
+
+  const proxyVault = createProxyVaultService({
+    store,
+    registry,
+    encryptionKey: registry?.encryptionKey || config?.encryptionKey,
+    config
+  });
+
+  // 13. ADMIN PROXY VAULT & MULTI-BOT ASSIGNMENT
+  router.get('/proxies', async (_req, res) => {
+    try {
+      const snap = await proxyVault.listSnapshot();
+      return res.json({ ok: true, proxies: snap.proxies, bots: snap.bots });
+    } catch (error) {
+      return res.status(500).json({ ok: false, error: error.message });
+    }
+  });
+
+  router.get('/proxies/export', async (req, res) => {
+    try {
+      const fmt = String(req.query?.format || 'url').toLowerCase();
+      const text = await proxyVault.exportProxiesText(fmt);
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="kbot-proxies-${fmt === 'colon' ? 'colon' : 'urls'}.txt"`);
+      return res.send(text);
+    } catch (error) {
+      return res.status(500).json({ ok: false, error: error.message });
+    }
+  });
+
+  router.post('/proxies/import', async (req, res) => {
+    try {
+      const { rawText, proxy, note, assignBotIds } = req.body || {};
+      const actorIp = resolveClientIp(req) || '127.0.0.1';
+      const result = await proxyVault.importProxies({ rawText, proxy, note, assignBotIds });
+      if (result.addedCount === 0 && result.updatedCount === 0 && result.invalidLines.length > 0) {
+        return res.status(400).json({
+          ok: false,
+          error: result.invalidLines[0].error || 'Không có Proxy SOCKS5 hợp lệ nào để lưu.',
+          invalidLines: result.invalidLines
+        });
+      }
+      if (result.addedCount === 0 && result.updatedCount === 0) {
+        return res.status(400).json({ ok: false, error: 'Vui lòng nhập ít nhất 1 Proxy hợp lệ.' });
+      }
+      await store.addAudit?.({
+        action: 'ADMIN_IMPORT_PROXIES',
+        actorId: req.managerAuthSession?.username || 'admin',
+        actorRole: 'admin',
+        actorIp,
+        details: { addedCount: result.addedCount, updatedCount: result.updatedCount, invalidCount: result.invalidLines.length }
+      }).catch(() => {});
+      return res.json({
+        ok: true,
+        addedCount: result.addedCount,
+        updatedCount: result.updatedCount,
+        invalidLines: result.invalidLines,
+        proxies: result.proxies,
+        bots: result.bots,
+        message: `Đã lưu ${result.addedCount} mới, cập nhật ${result.updatedCount} Proxy${result.invalidLines.length ? ` (${result.invalidLines.length} dòng lỗi)` : ''}.`
+      });
+    } catch (error) {
+      return res.status(error.status || 400).json({ ok: false, error: error.message });
+    }
+  });
+
+  router.post('/proxies/bulk-delete', async (req, res) => {
+    try {
+      const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+      const clearBots = req.body?.clearBots !== false;
+      const actorIp = resolveClientIp(req) || '127.0.0.1';
+      const result = await proxyVault.deleteProxies(ids, { clearBots });
+      await store.addAudit?.({
+        action: 'ADMIN_DELETE_PROXY',
+        actorId: req.managerAuthSession?.username || 'admin',
+        actorRole: 'admin',
+        actorIp,
+        details: { deletedCount: result.deletedCount, clearedBotIds: result.clearedBotIds }
+      }).catch(() => {});
+      return res.json({
+        ok: true,
+        ...result,
+        message: `Đã xóa ${result.deletedCount} Proxy khỏi kho${result.clearedBotIds.length ? ` và gỡ khỏi ${result.clearedBotIds.length} bot` : ''}.`
+      });
+    } catch (error) {
+      return res.status(error.status || 500).json({ ok: false, error: error.message });
+    }
+  });
+
+  router.post('/proxies/:proxyId/assign', async (req, res) => {
+    try {
+      const { proxyId } = req.params;
+      const botIds = Array.isArray(req.body?.botIds) ? req.body.botIds : [];
+      const mode = String(req.body?.mode || 'set').toLowerCase();
+      const actorIp = resolveClientIp(req) || '127.0.0.1';
+      const result = await proxyVault.assignProxyToBots(proxyId, botIds, { mode });
+      await store.addAudit?.({
+        action: 'ADMIN_ASSIGN_PROXY',
+        targetId: String(proxyId),
+        actorId: req.managerAuthSession?.username || 'admin',
+        actorRole: 'admin',
+        actorIp,
+        details: {
+          mode,
+          assignedBotIds: result.assignedBotIds,
+          appliedBotIds: result.appliedBotIds,
+          clearedBotIds: result.clearedBotIds
+        }
+      }).catch(() => {});
+      return res.json({
+        ok: true,
+        ...result,
+        message: `Đã gán Proxy cho ${result.assignedBotIds.length} bot (${result.appliedBotIds.length} áp dụng, ${result.clearedBotIds.length} gỡ).`
+      });
+    } catch (error) {
+      return res.status(error.status || 500).json({ ok: false, error: error.message });
+    }
+  });
+
+  router.post('/proxies/:proxyId/test', async (req, res) => {
+    try {
+      const { proxyId } = req.params;
+      const skipTcpProbe = req.body?.skipTcpProbe === true;
+      const result = await proxyVault.testProxyById(proxyId, { skipTcpProbe });
+      return res.status(result.ok ? 200 : 400).json(result);
+    } catch (error) {
+      return res.status(error.status || 500).json({ ok: false, error: error.message });
+    }
+  });
+
+  router.patch('/proxies/:proxyId', async (req, res) => {
+    try {
+      const { proxyId } = req.params;
+      const { note, rawProxy, proxy, clearPassword } = req.body || {};
+      const actorIp = resolveClientIp(req) || '127.0.0.1';
+      const result = await proxyVault.updateProxyRecord(proxyId, { note, rawProxy, proxy, clearPassword: Boolean(clearPassword) });
+      await store.addAudit?.({
+        action: 'ADMIN_UPDATE_PROXY',
+        targetId: String(proxyId),
+        actorId: req.managerAuthSession?.username || 'admin',
+        actorRole: 'admin',
+        actorIp,
+        details: {
+          host: result.proxy?.host || '',
+          port: result.proxy?.port || 0,
+          syncedBotIds: result.syncedBotIds || []
+        }
+      }).catch(() => {});
+      return res.json({
+        ok: true,
+        ...result,
+        message: result.syncedBotIds?.length
+          ? `Đã cập nhật Proxy và đồng bộ cho ${result.syncedBotIds.length} bot.`
+          : 'Đã cập nhật thông tin Proxy.'
+      });
+    } catch (error) {
+      return res.status(error.status || 400).json({ ok: false, error: error.message });
+    }
+  });
+
+  router.delete('/proxies/:proxyId', async (req, res) => {
+    try {
+      const { proxyId } = req.params;
+      const clearBots = req.query?.clearBots !== 'false' && req.body?.clearBots !== false;
+      const actorIp = resolveClientIp(req) || '127.0.0.1';
+      const result = await proxyVault.deleteProxies([proxyId], { clearBots });
+      if (!result.deletedCount) {
+        return res.status(404).json({ ok: false, error: 'Không tìm thấy Proxy cần xóa.' });
+      }
+      await store.addAudit?.({
+        action: 'ADMIN_DELETE_PROXY',
+        targetId: String(proxyId),
+        actorId: req.managerAuthSession?.username || 'admin',
+        actorRole: 'admin',
+        actorIp,
+        details: { clearedBotIds: result.clearedBotIds }
+      }).catch(() => {});
+      return res.json({ ok: true, ...result, message: 'Đã xóa Proxy khỏi kho.' });
+    } catch (error) {
+      return res.status(error.status || 500).json({ ok: false, error: error.message });
+    }
+  });
+
+  // 14. ADMIN STATISTICS & ANALYTICS
+  function toVietnamDateKey(tsOrDate) {
+    if (!tsOrDate) return '';
+    const ms = typeof tsOrDate === 'number' ? tsOrDate : Date.parse(String(tsOrDate));
+    if (!Number.isFinite(ms)) return '';
+    return new Date(ms + 7 * 3600 * 1000).toISOString().slice(0, 10);
+  }
+
+  async function safeFetchLink4mAttemptsForStats() {
+    const client = store?.client;
+    if (!client || typeof client.from !== 'function') return [];
+    try {
+      const q = client.from('manager_link4m_attempts').select('*');
+      const res = typeof q?.limit === 'function' ? await q.limit(5000) : await q;
+      return (!res?.error && Array.isArray(res?.data)) ? res.data : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function safeFetchActiveSessionsForStats(nowMs) {
+    const client = store?.client;
+    if (!client || typeof client.from !== 'function') return [];
+    try {
+      const q = client.from('manager_sessions').select('token_hash,user_id,username,role,expires_at');
+      const res = await q;
+      if (res?.error || !Array.isArray(res?.data)) return [];
+      let revokedSet = null;
+      try {
+        const revRes = await client.from('manager_session_revocations').select('token_hash');
+        if (!revRes?.error && Array.isArray(revRes?.data)) {
+          revokedSet = new Set(revRes.data.map((r) => String(r.token_hash || '')));
+        }
+      } catch (_) {}
+      return res.data.filter((s) => {
+        if (!s) return false;
+        const exp = Number(s.expires_at || 0);
+        if (!Number.isFinite(exp) || exp <= nowMs) return false;
+        if (revokedSet && revokedSet.has(String(s.token_hash || ''))) return false;
+        return true;
+      });
+    } catch (_) {
+      return [];
+    }
+  }
+
+  router.get('/stats', async (req, res) => {
+    try {
+      const reqDays = Number(req.query?.days || 14);
+      const days = [7, 14, 30, 90].includes(reqDays) ? reqDays : 14;
+      const nowMs = Date.now();
+      const todayKey = toVietnamDateKey(nowMs);
+
+      const [storedUsers, storedKeys, workers, attempts, activeSessionRows, auditRows] = await Promise.all([
+        typeof store.listAccess === 'function' ? store.listAccess() : Promise.resolve([]),
+        typeof store.listKeys === 'function' ? store.listKeys(2000).catch(() => []) : Promise.resolve([]),
+        typeof registry.list === 'function' ? registry.list({ omitHeavyFields: true }).catch(() => []) : Promise.resolve([]),
+        safeFetchLink4mAttemptsForStats(),
+        safeFetchActiveSessionsForStats(nowMs),
+        typeof store.listAudit === 'function' ? store.listAudit(2000).catch(() => []) : Promise.resolve([])
+      ]);
+
+      const discordMap = await resolveDiscordProfilesMap(
+        (storedUsers || []).map((u) => u.discordUserId || u.discord_user_id || '')
+      );
+
+      // Build ordered Vietnam daily timeline buckets (oldest -> newest)
+      const timeline = [];
+      const bucketByDate = new Map();
+      for (let i = days - 1; i >= 0; i--) {
+        const dayMs = nowMs - i * 86400000;
+        const dateKey = toVietnamDateKey(dayMs);
+        const [, mm, dd] = dateKey.split('-');
+        const bucket = {
+          date: dateKey,
+          shortLabel: `${dd}/${mm}`,
+          link4mCompleted: 0,
+          link4mAttempts: 0,
+          keyRedemptions: 0,
+          newUsers: 0
+        };
+        timeline.push(bucket);
+        bucketByDate.set(dateKey, bucket);
+      }
+
+      // Per-user accumulator lookup maps (by userId, username, and discordUserId)
+      const accountByKey = new Map();
+      const accounts = [];
+      let activeUsers = 0;
+      let expiredUsers = 0;
+      let disabledUsers = 0;
+      let lifetimeUsers = 0;
+      let discordLinkedUsers = 0;
+      let newUsersInRange = 0;
+
+      for (const u of (storedUsers || [])) {
+        const uid = String(u.userId || u.id || '').trim();
+        const uname = String(u.username || '').trim().toLowerCase();
+        const dId = String(u.discordUserId || u.discord_user_id || '').trim();
+        const isPerm = Boolean(u.isPermanent ?? u.is_permanent);
+        const rawStatus = String(u.status || 'active').toLowerCase();
+        const expIso = u.expiresAt || u.expires_at || null;
+        const expMs = expIso ? Date.parse(expIso) : NaN;
+        const isDisabled = rawStatus === 'disabled';
+        const isExpired = !isPerm && !isDisabled && (rawStatus === 'expired' || (Number.isFinite(expMs) && expMs <= nowMs));
+        if (isDisabled) disabledUsers += 1;
+        else if (isExpired) expiredUsers += 1;
+        else activeUsers += 1;
+        if (isPerm) lifetimeUsers += 1;
+        if (dId) discordLinkedUsers += 1;
+
+        const createdDate = toVietnamDateKey(u.createdAt || u.created_at);
+        if (createdDate && bucketByDate.has(createdDate)) {
+          bucketByDate.get(createdDate).newUsers += 1;
+          newUsersInRange += 1;
+        }
+
+        const assignedBotIds = Array.isArray(u.workerIds)
+          ? [...new Set(u.workerIds.map((id) => String(id).trim().toLowerCase()).filter(Boolean))]
+          : [];
+        const dProf = dId ? (discordMap.get(dId) || { discordUsername: '', discordDisplayName: '' }) : { discordUsername: '', discordDisplayName: '' };
+
+        const acc = {
+          id: uid || uname,
+          userId: uid || uname,
+          username: String(u.username || ''),
+          role: String(u.role || 'user'),
+          status: isDisabled ? 'disabled' : (isExpired ? 'expired' : 'active'),
+          planName: String(u.planName || u.plan_name || 'Gói mặc định'),
+          isPermanent: isPerm,
+          expiresAt: expIso,
+          discordUserId: dId,
+          discordUsername: dProf.discordUsername,
+          discordDisplayName: dProf.discordDisplayName,
+          assignedBotIds,
+          assignedBotCount: assignedBotIds.length,
+          link4mCompleted: 0,
+          link4mAttempts: 0,
+          link4mToday: 0,
+          link4mHoursEarned: 0,
+          lastLink4mAt: null,
+          keysRedeemed: 0,
+          activeSessions: 0,
+          lastLoginAt: u.lastLoginAt || u.last_login_at || null,
+          lastLoginIp: String(u.lastLoginIp || u.last_login_ip || ''),
+          createdAt: u.createdAt || u.created_at || null
+        };
+        accounts.push(acc);
+        if (uid) accountByKey.set(uid.toLowerCase(), acc);
+        if (uname) {
+          accountByKey.set(uname, acc);
+          accountByKey.set(`usr_${uname}`, acc);
+        }
+        if (dId) accountByKey.set(dId, acc);
+      }
+
+      const resolveAccount = (...candidates) => {
+        for (const c of candidates) {
+          const clean = String(c || '').trim().toLowerCase();
+          if (clean && accountByKey.has(clean)) return accountByKey.get(clean);
+          const bare = clean.replace(/^usr_/, '');
+          if (bare && accountByKey.has(bare)) return accountByKey.get(bare);
+        }
+        return null;
+      };
+
+      // Aggregate Link4M attempts
+      let totalCompleted = 0;
+      let todayCompleted = 0;
+      let rangeCompleted = 0;
+      let rangeAttempts = 0;
+      let pendingAttempts = 0;
+      let expiredAttempts = 0;
+      let totalHoursGranted = 0;
+      let supportCompletions = 0;
+
+      for (const att of attempts) {
+        if (!att) continue;
+        const st = String(att.status || '').toLowerCase();
+        const createdIso = att.created_at || att.createdAt || null;
+        const rewardedIso = att.rewarded_at || att.rewardedAt || att.completed_at || att.completedAt || null;
+        const createdVn = String(att.vietnam_date || att.daily_date || toVietnamDateKey(createdIso) || '');
+        const rewardedVn = toVietnamDateKey(rewardedIso) || createdVn;
+        const hours = Math.max(0, Number(att.reward_hours ?? att.rewardHours ?? 0) || 0);
+        const acc = resolveAccount(att.user_id || att.userId, att.username);
+
+        if (acc) acc.link4mAttempts += 1;
+        if (createdVn && bucketByDate.has(createdVn)) {
+          bucketByDate.get(createdVn).link4mAttempts += 1;
+          rangeAttempts += 1;
+        }
+        if (st === 'pending' || st === 'processing' || st === 'verified') {
+          pendingAttempts += 1;
+        } else if (st === 'expired') {
+          expiredAttempts += 1;
+        } else if (st === 'rewarded') {
+          totalCompleted += 1;
+          totalHoursGranted += hours;
+          if (hours === 0) supportCompletions += 1;
+          if (rewardedVn === todayKey) todayCompleted += 1;
+          if (rewardedVn && bucketByDate.has(rewardedVn)) {
+            bucketByDate.get(rewardedVn).link4mCompleted += 1;
+            rangeCompleted += 1;
+          }
+          if (acc) {
+            acc.link4mCompleted += 1;
+            acc.link4mHoursEarned += hours;
+            if (rewardedVn === todayKey) acc.link4mToday += 1;
+            const rMs = rewardedIso ? Date.parse(rewardedIso) : 0;
+            const prevMs = acc.lastLink4mAt ? Date.parse(acc.lastLink4mAt) : 0;
+            if (rMs > prevMs) acc.lastLink4mAt = rewardedIso;
+          }
+        }
+      }
+
+      // Aggregate Keys & Redemptions (combining manager_keys and KEY_REDEEMED audit logs without double counting)
+      let totalKeys = 0;
+      let unusedKeys = 0;
+      let exhaustedKeys = 0;
+      let lifetimeKeys = 0;
+      let totalDaysRedeemed = 0;
+      let sumKeyUsedCounts = 0;
+      const redeemCountFromKeysByUser = new Map();
+      const keyDaysWithLastUsed = new Map();
+
+      for (const k of (storedKeys || [])) {
+        if (!k) continue;
+        totalKeys += 1;
+        const isPermKey = Boolean(k.isPermanent ?? k.is_permanent);
+        if (isPermKey) lifetimeKeys += 1;
+        const maxUses = Number(k.maxUses ?? k.max_uses ?? 1);
+        const usedCount = Math.max(0, Number(k.usedCount ?? k.used_count ?? (k.used ? 1 : 0)) || 0);
+        const keyDays = Math.max(0, Number(k.days ?? k.durationDays ?? 0) || 0);
+        sumKeyUsedCounts += usedCount;
+        if (!isPermKey && usedCount > 0 && keyDays > 0) totalDaysRedeemed += usedCount * keyDays;
+        if (usedCount === 0) unusedKeys += 1;
+        if (maxUses > 0 && usedCount >= maxUses) exhaustedKeys += 1;
+
+        const usedUsersRaw = k.usedUsers ?? k.used_users ?? k.usedBy ?? k.used_by ?? k.lastUsedBy ?? k.last_used_by;
+        const usedList = Array.isArray(usedUsersRaw)
+          ? usedUsersRaw
+          : (typeof usedUsersRaw === 'string' && usedUsersRaw.trim() ? [usedUsersRaw.trim()] : []);
+        for (const uRef of usedList) {
+          const acc = resolveAccount(uRef);
+          if (acc) {
+            redeemCountFromKeysByUser.set(acc.id, (redeemCountFromKeysByUser.get(acc.id) || 0) + 1);
+          }
+        }
+        if (usedCount > 0) {
+          const uDate = toVietnamDateKey(k.lastUsedAt || k.usedAt || k.last_used_at || k.used_at);
+          if (uDate && bucketByDate.has(uDate)) {
+            keyDaysWithLastUsed.set(uDate, (keyDaysWithLastUsed.get(uDate) || 0) + 1);
+          }
+        }
+      }
+
+      let auditRedeemTotal = 0;
+      let auditTodayRedemptions = 0;
+      let auditRangeRedemptions = 0;
+      const redeemCountFromAuditByUser = new Map();
+      const auditRedeemDays = new Map();
+
+      for (const a of (auditRows || [])) {
+        if (!a) continue;
+        const actionUpper = String(a.action || '').toUpperCase();
+        const statusUpper = String(a.status || 'SUCCESS').toUpperCase();
+        if (statusUpper !== 'SUCCESS') continue;
+        if (actionUpper === 'KEY_REDEEMED' || actionUpper === 'USER_REDEEM_KEY' || actionUpper === 'REDEEM_KEY') {
+          auditRedeemTotal += 1;
+          const aDate = toVietnamDateKey(a.timestamp || a.createdAt);
+          if (aDate === todayKey) auditTodayRedemptions += 1;
+          if (aDate && bucketByDate.has(aDate)) {
+            bucketByDate.get(aDate).keyRedemptions += 1;
+            auditRangeRedemptions += 1;
+            auditRedeemDays.set(aDate, (auditRedeemDays.get(aDate) || 0) + 1);
+          }
+          const targetIdRaw = (a.target && typeof a.target === 'object') ? (a.target.raw || a.target.userId || a.target.username || '') : a.target;
+          const acc = resolveAccount(targetIdRaw, a.actor?.username, a.actorId);
+          if (acc) {
+            redeemCountFromAuditByUser.set(acc.id, (redeemCountFromAuditByUser.get(acc.id) || 0) + 1);
+          }
+        }
+      }
+
+      // Backfill timeline days where a key was redeemed (lastUsedAt) in environments without audit log rows
+      for (const [dKey, kDayCount] of keyDaysWithLastUsed.entries()) {
+        const aDayCount = auditRedeemDays.get(dKey) || 0;
+        if (kDayCount > aDayCount && bucketByDate.has(dKey)) {
+          const diff = kDayCount - aDayCount;
+          bucketByDate.get(dKey).keyRedemptions += diff;
+          auditRangeRedemptions += diff;
+          if (dKey === todayKey) auditTodayRedemptions += diff;
+        }
+      }
+
+      for (const acc of accounts) {
+        acc.keysRedeemed = Math.max(
+          redeemCountFromKeysByUser.get(acc.id) || 0,
+          redeemCountFromAuditByUser.get(acc.id) || 0
+        );
+      }
+
+      for (const sess of activeSessionRows) {
+        const acc = resolveAccount(sess.user_id, sess.username);
+        if (acc) acc.activeSessions += 1;
+      }
+
+      const assignedBotSet = new Set();
+      for (const acc of accounts) {
+        for (const wid of acc.assignedBotIds) assignedBotSet.add(wid.toLowerCase());
+      }
+      const totalBots = (workers || []).length;
+      const onlineBots = (workers || []).filter((w) => w?.status?.online === true || w?.status?.state === 'online' || w?.status?.state === 'afk').length;
+      const proxiedBots = (workers || []).filter((w) => Boolean(w?.settings?.proxyEnabled || w?.settings?.proxyCiphertext || (typeof w?.proxy === 'string' && w.proxy.trim()))).length;
+      const assignedBots = (workers || []).filter((w) => assignedBotSet.has(String(w.workerId).toLowerCase())).length;
+
+      const totalAttempts = attempts.length;
+      const completionRate = totalAttempts > 0 ? Math.round((totalCompleted / totalAttempts) * 100) : 0;
+
+      return res.json({
+        ok: true,
+        days,
+        generatedAt: new Date(nowMs).toISOString(),
+        summary: {
+          link4m: {
+            totalCompleted,
+            todayCompleted,
+            rangeCompleted,
+            totalAttempts,
+            rangeAttempts,
+            pendingAttempts,
+            expiredAttempts,
+            completionRate,
+            totalHoursGranted,
+            supportCompletions
+          },
+          keys: {
+            totalRedemptions: Math.max(sumKeyUsedCounts, auditRedeemTotal),
+            todayRedemptions: auditTodayRedemptions,
+            rangeRedemptions: auditRangeRedemptions,
+            totalKeys,
+            unusedKeys,
+            exhaustedKeys,
+            lifetimeKeys,
+            totalDaysRedeemed
+          },
+          users: {
+            totalUsers: accounts.length,
+            activeUsers,
+            expiredUsers,
+            disabledUsers,
+            lifetimeUsers,
+            discordLinkedUsers,
+            newUsersInRange,
+            activeSessionsCount: activeSessionRows.length
+          },
+          bots: {
+            totalBots,
+            onlineBots,
+            assignedBots,
+            unassignedBots: Math.max(0, totalBots - assignedBots),
+            proxiedBots
+          }
+        },
+        timeline,
+        accounts
+      });
+    } catch (error) {
+      return res.status(500).json({ ok: false, error: error.message });
+    }
   });
 
   return router;

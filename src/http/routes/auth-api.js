@@ -90,7 +90,10 @@ function isHttps(req, publicBaseUrl = '') {
 
 function serializeCookie(name, value, options = {}) {
   let cookie = `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax`;
-  if (options.maxAge) cookie += `; Max-Age=${options.maxAge}`;
+  if (!options.sessionOnly && Number(options.maxAge) > 0) {
+    const maxAgeSec = Math.floor(Number(options.maxAge));
+    cookie += `; Max-Age=${maxAgeSec}; Expires=${new Date(Date.now() + maxAgeSec * 1000).toUTCString()}`;
+  }
   if (options.secure) cookie += `; Secure`;
   return cookie;
 }
@@ -112,12 +115,13 @@ function createAuthApi({ store, entitlementService, registry, config, logger, ac
         : fn))
     );
   }
-  const sessionDurationMs = (Number.isSafeInteger(Number(config?.webSessionTtlHours)) && Number(config.webSessionTtlHours) > 0)
+  const rememberSessionDurationMs = (Number.isSafeInteger(Number(config?.webSessionTtlHours)) && Number(config.webSessionTtlHours) > 0)
     ? Number(config.webSessionTtlHours) * 3600 * 1000
     : (Number.isSafeInteger(Number(config?.sessionTtlDays)) && Number(config.sessionTtlDays) > 0
       ? Number(config.sessionTtlDays) * 24 * 3600 * 1000
-      : 24 * 3600 * 1000);
-  const cookieMaxAge = Math.floor(sessionDurationMs / 1000);
+      : 30 * 24 * 3600 * 1000);
+  const shortSessionDurationMs = Math.min(rememberSessionDurationMs, 24 * 3600 * 1000);
+  const rememberCookieMaxAge = Math.floor(rememberSessionDurationMs / 1000);
   const gracePeriodMs = Number.isFinite(config?.botExpirationGraceHours)
     ? config.botExpirationGraceHours * 3600 * 1000
     : (entitlementService?.gracePeriodMs !== undefined
@@ -666,7 +670,7 @@ function createAuthApi({ store, entitlementService, registry, config, logger, ac
         : computeEffectiveExpiresAt(rawRentalExpiresAt, maintenance, regNowMs);
       const token = crypto.randomBytes(32).toString('hex');
       const tokenHash = hashSessionToken(token);
-      const expiresAt = regNowMs + sessionDurationMs;
+      const expiresAt = regNowMs + rememberSessionDurationMs;
 
       const session = {
         tokenHash,
@@ -676,6 +680,7 @@ function createAuthApi({ store, entitlementService, registry, config, logger, ac
         assignedBotIds,
         createdAt: regNowMs,
         expiresAt,
+        rememberMe: true,
         rawExpiresAtRental: rawRentalExpiresAt,
         expiresAtRental: effectiveRentalExpiresAt,
         status: 'active',
@@ -719,10 +724,11 @@ function createAuthApi({ store, entitlementService, registry, config, logger, ac
         }).catch(() => {});
       }
 
-      res.setHeader('Set-Cookie', serializeCookie('kingmc_mgr_session', token, { maxAge: cookieMaxAge, secure: isHttps(req, config?.publicBaseUrl) }));
+      res.setHeader('Set-Cookie', serializeCookie('kingmc_mgr_session', token, { maxAge: rememberCookieMaxAge, secure: isHttps(req, config?.publicBaseUrl) }));
       const responsePayload = {
         ok: true,
         token,
+        rememberMe: true,
         user: {
           id: userId,
           username: cleanUsername,
@@ -732,7 +738,8 @@ function createAuthApi({ store, entitlementService, registry, config, logger, ac
           planName,
           expiresAt: effectiveRentalExpiresAt,
           rawExpiresAt: rawRentalExpiresAt,
-          sessionExpiresAt: session.expiresAt
+          sessionExpiresAt: session.expiresAt,
+          rememberMe: true
         },
         maintenance: sanitizeMaintenanceForSession(maintenance, session),
         message: 'Đăng ký tài khoản thành công!'
@@ -747,10 +754,17 @@ function createAuthApi({ store, entitlementService, registry, config, logger, ac
   // 2. LOGIN
   router.post('/login', async (req, res) => {
     try {
-      const { username, password, key: rawKey, licenseKey: rawLicenseKey } = req.body || {};
+      const { username, password, key: rawKey, licenseKey: rawLicenseKey, rememberMe: rawRememberMe } = req.body || {};
       const cleanUsername = String(username || '').trim();
       const cleanPassword = String(password || '');
       const providedKey = String(rawKey || rawLicenseKey || '').trim();
+      const rememberMe = rawRememberMe === undefined ? true : Boolean(rawRememberMe && rawRememberMe !== 'false' && rawRememberMe !== '0');
+      const effectiveSessionDurationMs = rememberMe ? rememberSessionDurationMs : shortSessionDurationMs;
+      const buildSessionCookieOpts = (reqObj) => (
+        rememberMe
+          ? { maxAge: Math.floor(effectiveSessionDurationMs / 1000), secure: isHttps(reqObj, config?.publicBaseUrl) }
+          : { sessionOnly: true, secure: isHttps(reqObj, config?.publicBaseUrl) }
+      );
       const clientIp = req.clientIp || resolveClientIp(req);
 
       if (!cleanUsername || cleanUsername.length > 32 || !cleanPassword || cleanPassword.length > 256) {
@@ -848,7 +862,7 @@ function createAuthApi({ store, entitlementService, registry, config, logger, ac
           resetRateLimit(clientIp, cleanUsername);
           const token = crypto.randomBytes(32).toString('hex');
           const tokenHash = hashSessionToken(token);
-          const expiresAt = Date.now() + sessionDurationMs;
+          const expiresAt = Date.now() + effectiveSessionDurationMs;
           const session = {
             tokenHash,
             userId: 'admin',
@@ -857,6 +871,7 @@ function createAuthApi({ store, entitlementService, registry, config, logger, ac
             assignedBotIds: null,
             createdAt: Date.now(),
             expiresAt,
+            rememberMe,
             status: 'active',
             isPermanent: true,
             planName: 'Enterprise Admin',
@@ -897,14 +912,17 @@ function createAuthApi({ store, entitlementService, registry, config, logger, ac
           });
 
           const maintenance = await getMaintenanceState(store);
-          res.setHeader('Set-Cookie', serializeCookie('kingmc_mgr_session', token, { maxAge: cookieMaxAge, secure: isHttps(req, config?.publicBaseUrl) }));
+          res.setHeader('Set-Cookie', serializeCookie('kingmc_mgr_session', token, buildSessionCookieOpts(req)));
           return res.json({
             ok: true,
             token,
+            rememberMe,
             user: {
               username: 'admin',
               role: 'admin',
-              assignedBotIds: null
+              assignedBotIds: null,
+              sessionExpiresAt: expiresAt,
+              rememberMe
             },
             maintenance,
             message: 'Đăng nhập thành công với quyền Quản trị viên (ADMIN)!'
@@ -975,7 +993,7 @@ function createAuthApi({ store, entitlementService, registry, config, logger, ac
 
       const token = crypto.randomBytes(32).toString('hex');
       const tokenHash = hashSessionToken(token);
-      const expiresAt = nowMs + sessionDurationMs;
+      const expiresAt = nowMs + effectiveSessionDurationMs;
 
       const session = {
         tokenHash,
@@ -985,6 +1003,7 @@ function createAuthApi({ store, entitlementService, registry, config, logger, ac
         assignedBotIds: assignedIds,
         createdAt: nowMs,
         expiresAt,
+        rememberMe,
         status: isExpired ? (inGracePeriod ? 'grace_period' : 'expired') : 'active',
         inGracePeriod,
         gracePeriodMs,
@@ -1038,10 +1057,11 @@ function createAuthApi({ store, entitlementService, registry, config, logger, ac
         details: { ip: clientIp, isExpired, isPermanent }
       });
 
-      res.setHeader('Set-Cookie', serializeCookie('kingmc_mgr_session', token, { maxAge: cookieMaxAge, secure: isHttps(req, config?.publicBaseUrl) }));
+      res.setHeader('Set-Cookie', serializeCookie('kingmc_mgr_session', token, buildSessionCookieOpts(req)));
       const responsePayload = {
         ok: true,
         token,
+        rememberMe,
         user: {
           id: userId,
           username: cleanUsername,
@@ -1050,6 +1070,8 @@ function createAuthApi({ store, entitlementService, registry, config, logger, ac
           isPermanent,
           expiresAt: expiresAtDate,
           rawExpiresAt: rawExpiresAtDate,
+          sessionExpiresAt: expiresAt,
+          rememberMe,
           status: session.status,
           planName: session.planName
         },
@@ -1117,6 +1139,14 @@ function createAuthApi({ store, entitlementService, registry, config, logger, ac
   router.get('/me', async (req, res) => {
     const session = req.managerAuthSession;
     if (!session) {
+      if (req.managerAuthTransientError) {
+        res.setHeader('X-Auth-Transient', '1');
+        return res.status(401).json({
+          ok: false,
+          transient: true,
+          error: 'Kết nối cơ sở dữ liệu tạm thời gián đoạn, vui lòng thử lại sau giây lát.'
+        });
+      }
       return res.status(401).json({ ok: false, error: 'Chưa đăng nhập.' });
     }
     const maintenance = await getMaintenanceState(store);
