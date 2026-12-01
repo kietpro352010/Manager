@@ -704,7 +704,7 @@ class Link4mService {
       createdAt,
       expiresAt,
       providerUrl: '',
-      purgeAt: new Date(createdAt.getTime() + 180 * 24 * 60 * 60 * 1000),
+      purgeAt: new Date(createdAt.getTime() + 2 * 24 * 60 * 60 * 1000),
       dailyDate: vnDate
     });
 

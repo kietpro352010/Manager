@@ -52,6 +52,7 @@ function createWorkerApi({ registry, broker, workerStore, managerRuntimeSettings
     );
   }
   const auth = createWorkerAuth(registry);
+  const lastReportedPosByBot = new Map();
 
   async function resolveManagerUrlsForReq(req, { refresh = false } = {}) {
     const reqOrigin = resolveRequestOrigin(req, config?.publicBaseUrl || DEFAULT_PUBLIC_MANAGER_URL);
@@ -343,17 +344,40 @@ function createWorkerApi({ registry, broker, workerStore, managerRuntimeSettings
           y: rawPos.y !== undefined ? Number(rawPos.y) : 0,
           z: Number(rawPos.z)
         };
-        const eventKey = status.eventKey || `move:${telemetryBotId}:${Math.round(pos.x)}:${Math.round(pos.y)}:${Math.round(pos.z)}:${Math.floor(Date.now() / 5000)}`;
-        await workerStore.recordPositionChange({
-          botId: telemetryBotId,
-          changedAt: status.changedAt || new Date().toISOString(),
-          position: pos,
-          dimension: status.dimension || 'unknown',
-          locationState: status.locationState || status.state || 'Unknown',
-          reason: status.positionReason || 'MOVE',
-          eventKey,
-          minDistance: Number.isFinite(Number(status.minDistance)) ? Number(status.minDistance) : 5.0
-        }).catch(() => false);
+        const dimension = status.dimension || 'unknown';
+        const reason = status.positionReason || 'MOVE';
+        const minDistance = Number.isFinite(Number(status.minDistance)) ? Number(status.minDistance) : 5.0;
+        const prevPos = lastReportedPosByBot.get(telemetryBotId);
+        const nowPosMs = Date.now();
+        const shouldRecordPos = Boolean(status.eventKey)
+          || !prevPos
+          || prevPos.dimension !== dimension
+          || prevPos.reason !== reason
+          || (
+            (nowPosMs - prevPos.at) >= 30000
+            && Math.hypot(pos.x - prevPos.x, pos.y - prevPos.y, pos.z - prevPos.z) >= Math.max(0, minDistance)
+          );
+        if (shouldRecordPos) {
+          lastReportedPosByBot.set(telemetryBotId, {
+            x: pos.x,
+            y: pos.y,
+            z: pos.z,
+            dimension,
+            reason,
+            at: nowPosMs
+          });
+          const eventKey = status.eventKey || `move:${telemetryBotId}:${Math.round(pos.x)}:${Math.round(pos.y)}:${Math.round(pos.z)}:${Math.floor(nowPosMs / 5000)}`;
+          await workerStore.recordPositionChange({
+            botId: telemetryBotId,
+            changedAt: status.changedAt || new Date().toISOString(),
+            position: pos,
+            dimension,
+            locationState: status.locationState || status.state || 'Unknown',
+            reason,
+            eventKey,
+            minDistance
+          }).catch(() => false);
+        }
       }
 
       return res.json({ ok: true, ack: true, time: new Date().toISOString() });

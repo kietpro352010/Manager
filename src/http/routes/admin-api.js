@@ -3597,7 +3597,9 @@ function createAdminApi({
     const client = store?.client;
     if (!client || typeof client.from !== 'function') return [];
     try {
-      const q = client.from('manager_link4m_attempts').select('*');
+      const q = client
+        .from('manager_link4m_attempts')
+        .select('attempt_id,user_id,username,status,reward_hours,daily_date,vietnam_date,created_at,rewarded_at,completed_at');
       const res = typeof q?.limit === 'function' ? await q.limit(5000) : await q;
       return (!res?.error && Array.isArray(res?.data)) ? res.data : [];
     } catch (_) {

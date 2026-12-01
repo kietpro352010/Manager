@@ -2117,7 +2117,11 @@ BEGIN
   END IF;
 
   IF v_attempt.expires_at IS NULL OR v_attempt.expires_at <= v_now THEN
-    UPDATE public.manager_link4m_attempts SET status = 'expired', failure_reason = 'Phiên vượt link đã quá hạn hoặc thiếu thời hạn.' WHERE attempt_id = p_attempt_id;
+    UPDATE public.manager_link4m_attempts
+    SET status = 'expired',
+        purge_at = COALESCE(purge_at, v_now + interval '2 days'),
+        failure_reason = 'Phiên vượt link đã quá hạn hoặc thiếu thời hạn.'
+    WHERE attempt_id = p_attempt_id;
     RETURN jsonb_build_object('ok', false, 'error', 'ATTEMPT_EXPIRED', 'message', 'Phiên vượt link đã hết hạn thời gian thực hiện.');
   END IF;
 
@@ -2126,6 +2130,7 @@ BEGIN
     SET status = 'rewarded',
         verified_at = COALESCE(verified_at, v_now),
         rewarded_at = v_now,
+        purge_at = v_now + interval '35 days',
         sync_status = 'synced',
         failure_reason = 'Vượt link ủng hộ Admin (VIP Vĩnh viễn không cộng thêm thời gian).'
     WHERE attempt_id = p_attempt_id;
@@ -2206,6 +2211,7 @@ BEGIN
   SET status = 'rewarded',
       verified_at = COALESCE(verified_at, v_now),
       rewarded_at = v_now,
+      purge_at = v_now + interval '35 days',
       sync_status = 'synced',
       provider_reference = COALESCE(NULLIF(p_provider_reference, ''), provider_reference)
   WHERE attempt_id = p_attempt_id;
@@ -2377,20 +2383,148 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $prune$
 DECLARE
+  v_now timestamptz := now();
+  v_now_ms bigint := (EXTRACT(EPOCH FROM v_now) * 1000)::bigint;
   v_deleted_tx integer := 0;
+  v_deleted_key_tx integer := 0;
+  v_deleted_sessions integer := 0;
   v_deleted_rev integer := 0;
   v_deleted_outbox integer := 0;
+  v_deleted_alloc integer := 0;
+  v_deleted_cmds integer := 0;
+  v_deleted_locks integer := 0;
+  v_deleted_links integer := 0;
+  v_deleted_chat integer := 0;
+  v_deleted_events integer := 0;
+  v_deleted_pos integer := 0;
+  v_deleted_audit integer := 0;
+  v_extra integer := 0;
 BEGIN
-  DELETE FROM public.manager_users_write_transactions WHERE created_at < now() - interval '24 hours';
+  DELETE FROM public.manager_users_write_transactions
+  WHERE created_at < v_now - interval '24 hours';
   GET DIAGNOSTICS v_deleted_tx = ROW_COUNT;
-  DELETE FROM public.manager_session_revocations WHERE revoked_at < now() - interval '31 days';
+
+  DELETE FROM public.manager_key_usage_transactions
+  WHERE created_at < v_now - interval '7 days';
+  GET DIAGNOSTICS v_deleted_key_tx = ROW_COUNT;
+
+  DELETE FROM public.manager_sessions
+  WHERE expires_at > 0 AND expires_at < v_now_ms;
+  GET DIAGNOSTICS v_deleted_sessions = ROW_COUNT;
+
+  DELETE FROM public.manager_session_revocations r
+  WHERE r.revoked_at < v_now - interval '31 days'
+     OR (
+       r.revoked_at < v_now - interval '1 day'
+       AND NOT EXISTS (
+         SELECT 1 FROM public.manager_sessions ms WHERE ms.token_hash = r.token_hash
+       )
+     );
   GET DIAGNOSTICS v_deleted_rev = ROW_COUNT;
-  DELETE FROM public.manager_outbox_queue WHERE status IN ('completed', 'dead_letter') AND updated_at < now() - interval '7 days';
+
+  DELETE FROM public.manager_outbox_queue
+  WHERE status IN ('completed', 'dead_letter')
+    AND updated_at < v_now - interval '24 hours';
   GET DIAGNOSTICS v_deleted_outbox = ROW_COUNT;
-  DELETE FROM public.bot_event_logs WHERE created_at < now() - interval '14 days';
-  DELETE FROM public.bot_chat_logs WHERE created_at < now() - interval '14 days';
-  DELETE FROM public.bot_position_logs WHERE changed_at < now() - interval '14 days';
-  RETURN jsonb_build_object('ok', true, 'deleted_write_transactions', v_deleted_tx, 'deleted_session_revocations', v_deleted_rev, 'deleted_outbox_items', v_deleted_outbox);
+
+  DELETE FROM public.manager_pending_allocations
+  WHERE status IN ('completed', 'cancelled', 'failed')
+    AND updated_at < v_now - interval '2 days';
+  GET DIAGNOSTICS v_deleted_alloc = ROW_COUNT;
+
+  DELETE FROM public.manager_commands
+  WHERE (status IN ('completed', 'failed', 'expired') AND created_at < v_now - interval '5 minutes')
+     OR created_at < v_now - interval '2 days';
+  GET DIAGNOSTICS v_deleted_cmds = ROW_COUNT;
+
+  DELETE FROM public.manager_locks
+  WHERE lease_until < v_now;
+  GET DIAGNOSTICS v_deleted_locks = ROW_COUNT;
+
+  DELETE FROM public.manager_link4m_attempts
+  WHERE (purge_at IS NOT NULL AND purge_at < v_now)
+     OR (status IN ('pending', 'expired') AND expires_at < v_now - interval '2 days')
+     OR created_at < v_now - interval '45 days';
+  GET DIAGNOSTICS v_deleted_links = ROW_COUNT;
+
+  DELETE FROM public.bot_chat_logs
+  WHERE created_at < v_now - interval '24 hours';
+  GET DIAGNOSTICS v_deleted_chat = ROW_COUNT;
+
+  DELETE FROM public.bot_chat_logs
+  WHERE id IN (
+    SELECT id FROM (
+      SELECT id, row_number() OVER (PARTITION BY bot_id ORDER BY created_at DESC, id DESC) AS rn
+      FROM public.bot_chat_logs
+    ) ranked
+    WHERE ranked.rn > 50
+  );
+  GET DIAGNOSTICS v_extra = ROW_COUNT;
+  v_deleted_chat := v_deleted_chat + v_extra;
+
+  DELETE FROM public.bot_event_logs
+  WHERE created_at < v_now - interval '3 days';
+  GET DIAGNOSTICS v_deleted_events = ROW_COUNT;
+
+  DELETE FROM public.bot_event_logs
+  WHERE id IN (
+    SELECT id FROM (
+      SELECT id, row_number() OVER (PARTITION BY bot_id ORDER BY created_at DESC, id DESC) AS rn
+      FROM public.bot_event_logs
+    ) ranked
+    WHERE ranked.rn > 50
+  );
+  GET DIAGNOSTICS v_extra = ROW_COUNT;
+  v_deleted_events := v_deleted_events + v_extra;
+
+  DELETE FROM public.bot_position_logs
+  WHERE changed_at < v_now - interval '3 days';
+  GET DIAGNOSTICS v_deleted_pos = ROW_COUNT;
+
+  DELETE FROM public.bot_position_logs
+  WHERE id IN (
+    SELECT id FROM (
+      SELECT id, row_number() OVER (PARTITION BY bot_id ORDER BY changed_at DESC, id DESC) AS rn
+      FROM public.bot_position_logs
+    ) ranked
+    WHERE ranked.rn > 30
+  );
+  GET DIAGNOSTICS v_extra = ROW_COUNT;
+  v_deleted_pos := v_deleted_pos + v_extra;
+
+  DELETE FROM public.audit_logs
+  WHERE timestamp < v_now - interval '30 days'
+     OR (upper(COALESCE(category, '')) = 'BOT' AND timestamp < v_now - interval '7 days');
+  GET DIAGNOSTICS v_deleted_audit = ROW_COUNT;
+
+  DELETE FROM public.audit_logs
+  WHERE upper(COALESCE(action, '')) NOT IN ('KEY_REDEEMED', 'USER_REDEEM_KEY', 'REDEEM_KEY')
+    AND id IN (
+      SELECT id FROM (
+        SELECT id, row_number() OVER (ORDER BY timestamp DESC, id DESC) AS rn
+        FROM public.audit_logs
+      ) ranked
+      WHERE ranked.rn > 2000
+    );
+  GET DIAGNOSTICS v_extra = ROW_COUNT;
+  v_deleted_audit := v_deleted_audit + v_extra;
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'deleted_write_transactions', v_deleted_tx,
+    'deleted_key_transactions', v_deleted_key_tx,
+    'deleted_sessions', v_deleted_sessions,
+    'deleted_session_revocations', v_deleted_rev,
+    'deleted_outbox_items', v_deleted_outbox,
+    'deleted_pending_allocations', v_deleted_alloc,
+    'deleted_commands', v_deleted_cmds,
+    'deleted_locks', v_deleted_locks,
+    'deleted_link_attempts', v_deleted_links,
+    'deleted_chat_logs', v_deleted_chat,
+    'deleted_event_logs', v_deleted_events,
+    'deleted_position_logs', v_deleted_pos,
+    'deleted_audit_logs', v_deleted_audit
+  );
 END;
 $prune$;
 
@@ -3929,6 +4063,7 @@ BEGIN
   SET status = 'rewarded',
       rewarded_at = v_now,
       completed_at = v_now,
+      purge_at = v_now + interval '35 days',
       verified_at = COALESCE(verified_at, v_now),
       updated_at = v_now
   WHERE attempt_id = p_attempt_id
@@ -4179,7 +4314,8 @@ VALUES
   ('20261112120000_session_revocation_and_migration_guards'),
   ('20261118_manager_data_sync_and_ip_whitelist'),
   ('20261130000000_session_multi_device_and_link4m_5s_cooldown'),
-  ('20261201000000_vuotnhanh_shortlink_provider')
+  ('20261201000000_vuotnhanh_shortlink_provider'),
+  ('20261201120000_supabase_free_tier_storage_optimization')
 ON CONFLICT (version) DO NOTHING;
 
 COMMIT;

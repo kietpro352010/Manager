@@ -669,11 +669,16 @@ class SupabaseWorkerStore {
     if (error) throw error;
   }
 
-  async addChatLog(botNumberOrId, event) {
-    const botKey = String(botNumberOrId || '').trim();
-    if (!botKey || !this.client || typeof this.client.from !== 'function') return false;
+  _ensureChatBatchState() {
+    if (!this._chatQueues) this._chatQueues = new Map();
+    if (!this._chatTimers) this._chatTimers = new Map();
+    if (!this._chatLastSendAt) this._chatLastSendAt = new Map();
+    if (!this._chatWriteCounts) this._chatWriteCounts = new Map();
+  }
+
+  _buildChatLogRow(botKey, event) {
     const occurredIso = event?.occurredAt ? new Date(event.occurredAt).toISOString() : new Date().toISOString();
-    const row = {
+    return {
       id: `chat_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
       bot_id: botKey,
       created_at: occurredIso,
@@ -682,8 +687,97 @@ class SupabaseWorkerStore {
       message: String(event?.message || '').slice(0, 500),
       metadata: {}
     };
+  }
+
+  async _maybeTrimChatLogs(botKey, writtenCount = 1) {
+    if (!botKey || !this.client || typeof this.client.from !== 'function') return;
+    this._ensureChatBatchState();
+    const nextCount = (this._chatWriteCounts.get(botKey) || 0) + Math.max(1, Number(writtenCount) || 1);
+    if (nextCount < 40) {
+      this._chatWriteCounts.set(botKey, nextCount);
+      return;
+    }
+    this._chatWriteCounts.set(botKey, 0);
+    try {
+      const { data: rows, error } = await this.client
+        .from('bot_chat_logs')
+        .select('id, created_at')
+        .eq('bot_id', botKey)
+        .order('created_at', { ascending: false })
+        .limit(150);
+      if (error || !Array.isArray(rows) || rows.length <= 50) return;
+      const staleIds = rows.slice(50).map((r) => r.id).filter(Boolean);
+      if (staleIds.length > 0) {
+        await this.client.from('bot_chat_logs').delete().in('id', staleIds);
+      }
+    } catch (_) {}
+  }
+
+  async enqueueChatLog(botNumberOrId, event) {
+    const botKey = String(botNumberOrId || '').trim();
+    if (!botKey || !this.client || typeof this.client.from !== 'function') return false;
+    this._ensureChatBatchState();
+    const row = this._buildChatLogRow(botKey, event);
+    const now = Date.now();
+    const lastSendAt = this._chatLastSendAt.get(botKey) || 0;
+    const queue = this._chatQueues.get(botKey) || [];
+
+    // Leading-edge immediate write after >= 4s idle keeps single chat lines real-time
+    // while burst chat floods within 4s coalesce into one batch INSERT.
+    if (queue.length === 0 && (now - lastSendAt) >= 4000) {
+      this._chatLastSendAt.set(botKey, now);
+      const { error } = await this.client.from('bot_chat_logs').insert(row);
+      if (error) throw error;
+      void this._maybeTrimChatLogs(botKey, 1);
+      return true;
+    }
+
+    queue.push(row);
+    this._chatQueues.set(botKey, queue);
+
+    if (queue.length >= 20) {
+      return this.flushChatLogs(botKey);
+    }
+
+    if (!this._chatTimers.has(botKey)) {
+      const delayMs = Math.max(250, 4000 - Math.max(0, now - lastSendAt));
+      const timer = setTimeout(() => {
+        this._chatTimers.delete(botKey);
+        void this.flushChatLogs(botKey).catch(() => {});
+      }, delayMs);
+      timer.unref?.();
+      this._chatTimers.set(botKey, timer);
+    }
+    return true;
+  }
+
+  async flushChatLogs(botNumberOrId) {
+    const botKey = String(botNumberOrId || '').trim();
+    if (!botKey || !this.client || typeof this.client.from !== 'function') return 0;
+    this._ensureChatBatchState();
+    const timer = this._chatTimers.get(botKey);
+    if (timer) {
+      clearTimeout(timer);
+      this._chatTimers.delete(botKey);
+    }
+    const queue = this._chatQueues.get(botKey);
+    if (!Array.isArray(queue) || queue.length === 0) return 0;
+    this._chatQueues.delete(botKey);
+    this._chatLastSendAt.set(botKey, Date.now());
+    const payload = queue.length === 1 ? queue[0] : queue;
+    const { error } = await this.client.from('bot_chat_logs').insert(payload);
+    if (error) throw error;
+    void this._maybeTrimChatLogs(botKey, queue.length);
+    return queue.length;
+  }
+
+  async addChatLog(botNumberOrId, event) {
+    const botKey = String(botNumberOrId || '').trim();
+    if (!botKey || !this.client || typeof this.client.from !== 'function') return false;
+    const row = this._buildChatLogRow(botKey, event);
     const { error } = await this.client.from('bot_chat_logs').insert(row);
     if (error) throw error;
+    void this._maybeTrimChatLogs(botKey, 1);
     return true;
   }
 
@@ -722,6 +816,15 @@ class SupabaseWorkerStore {
     const candidateKeys = [...new Set([botNumStr, id].filter(Boolean))];
     const cutoffIso = new Date().toISOString();
     if (kind === 'chat') {
+      this._ensureChatBatchState();
+      for (const key of candidateKeys) {
+        const timer = this._chatTimers.get(key);
+        if (timer) {
+          clearTimeout(timer);
+          this._chatTimers.delete(key);
+        }
+        this._chatQueues.delete(key);
+      }
       if (botNumStr && this.adapter && typeof this.adapter.clearBotLogs === 'function') {
         await this.adapter.clearBotLogs(botNumStr, 'chat', cutoffIso).catch(() => {});
       } else if (/^[1-9][0-9]{0,8}$/.test(botNumStr) && this.client && typeof this.client.rpc === 'function') {

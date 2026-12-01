@@ -291,20 +291,23 @@ async function main() {
   }, config.gcIntervalMs || 30000);
   memorySweepInterval.unref();
 
-  // Định kỳ 12h dọn bản ghi cũ trên Supabase để giữ dung lượng nhẹ
-  const maintenanceCleanupInterval = setInterval(async () => {
+  // Định kỳ 2h dọn bản ghi cũ trên Supabase để giữ dung lượng nhẹ trong gói Free Tier
+  const runMaintenanceCycle = async () => {
     if (isDiscordStandbyInstance()) return;
     try {
       await Promise.allSettled([
         accessStore.runMaintenanceCleanup?.(),
         commandStore.runMaintenanceCleanup?.(),
         accessStore.adapter?.pruneHistoricalData?.(),
-        accessStore.adapter?.pruneBackups?.(20)
+        accessStore.adapter?.pruneBackups?.(5)
       ]);
     } catch (err) {
       logger.warn('maintenance_cleanup_failed', { error: err.message });
     }
-  }, 12 * 60 * 60 * 1000);
+  };
+  const startupPruneTimer = setTimeout(runMaintenanceCycle, 45 * 1000);
+  startupPruneTimer.unref();
+  const maintenanceCleanupInterval = setInterval(runMaintenanceCycle, 2 * 60 * 60 * 1000);
   maintenanceCleanupInterval.unref();
 
   const services = {

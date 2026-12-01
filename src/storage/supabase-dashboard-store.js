@@ -298,18 +298,27 @@ class SupabaseDashboardStore {
     try {
       const now = new Date().toISOString();
       const nowMs = Date.now();
-      const auditCutoff = new Date(nowMs - 30 * 24 * 60 * 60 * 1000).toISOString();
-      const posCutoff = new Date(nowMs - 14 * 24 * 60 * 60 * 1000).toISOString();
-      const outboxCutoff = new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString();
-      const cmdCutoff = new Date(nowMs - 3 * 24 * 60 * 60 * 1000).toISOString();
+      const dayMs = 24 * 60 * 60 * 1000;
+      const auditCutoff = new Date(nowMs - 14 * dayMs).toISOString();
+      const posCutoff = new Date(nowMs - 7 * dayMs).toISOString();
+      const chatCutoff = new Date(nowMs - 3 * dayMs).toISOString();
+      const eventCutoff = new Date(nowMs - 7 * dayMs).toISOString();
+      const outboxCutoff = new Date(nowMs - 2 * dayMs).toISOString();
+      const cmdCutoff = new Date(nowMs - 1 * dayMs).toISOString();
+      const keyTxCutoff = new Date(nowMs - 30 * dayMs).toISOString();
       await Promise.allSettled([
         this.client.from(AUDIT_LOGS).delete().lt('timestamp', auditCutoff),
         this.client.from('bot_position_logs').delete().lt('changed_at', posCutoff),
+        this.client.from('bot_chat_logs').delete().lt('created_at', chatCutoff),
+        this.client.from('bot_event_logs').delete().lt('created_at', eventCutoff),
         this.client.from(LINK_ATTEMPTS).delete().lt('purge_at', now),
         this.client.from(SESSIONS).delete().lt('expires_at', nowMs),
         this.client.from(OUTBOX).delete().in('status', ['completed', 'dead_letter']).lt('updated_at', outboxCutoff),
         this.client.from('manager_commands').delete().in('status', ['completed', 'failed', 'expired']).lt('created_at', cmdCutoff),
-        this.client.from('manager_locks').delete().lt('expires_at', now)
+        this.client.from('manager_locks').delete().lt('lease_until', now),
+        this.client.from('manager_pending_allocations').delete().lt('expires_at', now),
+        this.client.from('manager_key_usage_transactions').delete().lt('created_at', keyTxCutoff),
+        this.adapter?.pruneHistoricalData?.()
       ]);
     } catch (_) {}
   }
@@ -2198,7 +2207,7 @@ class SupabaseDashboardStore {
         action: actionStr,
         actionLabel: entry.actionLabel || actionStr,
         target: targetObj,
-        details: typeof entry.details === 'object' ? JSON.stringify(entry.details) : String(entry.details || ''),
+        details: (typeof entry.details === 'object' && entry.details !== null ? JSON.stringify(entry.details) : String(entry.details || '')).slice(0, 1000),
         status: entry.status || 'SUCCESS',
         timestamp: nowIso
       });
@@ -2213,7 +2222,7 @@ class SupabaseDashboardStore {
       action: actionStr,
       action_label: String(entry.actionLabel || actionStr).slice(0, 120),
       target: targetObj,
-      details: typeof entry.details === 'object' ? JSON.stringify(entry.details) : String(entry.details || ''),
+      details: (typeof entry.details === 'object' && entry.details !== null ? JSON.stringify(entry.details) : String(entry.details || '')).slice(0, 1000),
       status: entry.status || 'SUCCESS',
       timestamp: nowIso
     });

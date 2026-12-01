@@ -1433,9 +1433,12 @@ RpcRegistry.handlers = {
     let row = attemptsMap.get(String(attemptId));
     if (!row) return [];
 
+    const nowIso = new Date().toISOString();
+    const rewardPurgeIso = new Date(Date.now() + 35 * 86400000).toISOString();
     row.status = 'rewarded';
-    row.rewarded_at = new Date().toISOString();
-    row.updated_at = new Date().toISOString();
+    row.rewarded_at = nowIso;
+    row.purge_at = rewardPurgeIso;
+    row.updated_at = nowIso;
     attemptsMap.set(String(attemptId), row);
 
     if (userId) {
@@ -1478,10 +1481,12 @@ RpcRegistry.handlers = {
       };
     }
     const nowIso = new Date().toISOString();
+    const rewardPurgeIso = new Date(Date.now() + 35 * 86400000).toISOString();
     if (userRow.is_permanent === true) {
       row.status = 'rewarded';
       row.verified_at = row.verified_at || nowIso;
       row.rewarded_at = nowIso;
+      row.purge_at = rewardPurgeIso;
       row.updated_at = nowIso;
       attemptsMap.set(attemptId, row);
       return { ok: true, permanent: true, addedHours: 0, expiresAt: null, message: 'Tài khoản của bạn là VIP Vĩnh viễn!' };
@@ -1506,6 +1511,7 @@ RpcRegistry.handlers = {
     row.status = 'rewarded';
     row.verified_at = row.verified_at || nowIso;
     row.rewarded_at = nowIso;
+    row.purge_at = rewardPurgeIso;
     row.updated_at = nowIso;
     attemptsMap.set(attemptId, row);
     return {
@@ -1793,8 +1799,96 @@ RpcRegistry.handlers = {
     return { ok: true, botId, cutoff };
   },
 
-  prune_manager_historical_data: async () => {
-    return { ok: true, pruned: true };
+  prune_manager_historical_data: async (db) => {
+    const nowMs = Date.now();
+    const pruneWhere = (tableName, pred) => {
+      const tbl = db.tables.get(tableName);
+      if (!tbl) return 0;
+      let n = 0;
+      for (const [pk, row] of tbl.entries()) {
+        if (pred(row)) { tbl.delete(pk); n += 1; }
+      }
+      return n;
+    };
+    const capPerBot = (tableName, tsField, maxPerBot) => {
+      const tbl = db.tables.get(tableName);
+      if (!tbl) return 0;
+      const byBot = new Map();
+      for (const [pk, row] of tbl.entries()) {
+        const b = String(row.bot_id || '');
+        if (!byBot.has(b)) byBot.set(b, []);
+        byBot.get(b).push({ pk, ts: Date.parse(row[tsField] || 0) || 0 });
+      }
+      let n = 0;
+      for (const items of byBot.values()) {
+        if (items.length <= maxPerBot) continue;
+        items.sort((a, b) => b.ts - a.ts);
+        for (const drop of items.slice(maxPerBot)) {
+          tbl.delete(drop.pk);
+          n += 1;
+        }
+      }
+      return n;
+    };
+    const tsLessThan = (val, cutoffMs) => {
+      if (val === undefined || val === null || val === '') return false;
+      const ms = typeof val === 'number' ? val : Date.parse(String(val));
+      return Number.isFinite(ms) && ms < cutoffMs;
+    };
+
+    const deletedWriteTx = pruneWhere('manager_users_write_transactions', (r) => tsLessThan(r.created_at, nowMs - 86400000));
+    const deletedKeyTx = pruneWhere('manager_key_usage_transactions', (r) => tsLessThan(r.created_at, nowMs - 7 * 86400000));
+    const deletedSessions = pruneWhere('manager_sessions', (r) => Number(r.expires_at || 0) > 0 && Number(r.expires_at) < nowMs);
+    const activeSessions = db.tables.get('manager_sessions') || new Map();
+    const deletedRev = pruneWhere('manager_session_revocations', (r) => {
+      const revMs = Date.parse(String(r.revoked_at || ''));
+      if (!Number.isFinite(revMs)) return false;
+      return revMs < nowMs - 31 * 86400000 || (revMs < nowMs - 86400000 && !activeSessions.has(String(r.token_hash || '')));
+    });
+    const deletedOutbox = pruneWhere('manager_outbox_queue', (r) => ['completed', 'dead_letter'].includes(String(r.status || '')) && tsLessThan(r.updated_at, nowMs - 86400000));
+    const deletedAlloc = pruneWhere('manager_pending_allocations', (r) => ['completed', 'cancelled', 'failed'].includes(String(r.status || '')) && tsLessThan(r.updated_at, nowMs - 2 * 86400000));
+    const deletedCmds = pruneWhere('manager_commands', (r) => {
+      return (['completed', 'failed', 'expired'].includes(String(r.status || '')) && tsLessThan(r.created_at, nowMs - 5 * 60000)) || tsLessThan(r.created_at, nowMs - 2 * 86400000);
+    });
+    const deletedLocks = pruneWhere('manager_locks', (r) => tsLessThan(r.lease_until, nowMs));
+    const deletedLinks = pruneWhere('manager_link4m_attempts', (r) =>
+      tsLessThan(r.purge_at, nowMs) ||
+      (['pending', 'expired'].includes(String(r.status || '')) && tsLessThan(r.expires_at, nowMs - 2 * 86400000)) ||
+      tsLessThan(r.created_at, nowMs - 45 * 86400000)
+    );
+    const deletedChat = pruneWhere('bot_chat_logs', (r) => tsLessThan(r.created_at, nowMs - 86400000)) + capPerBot('bot_chat_logs', 'created_at', 50);
+    const deletedEvents = pruneWhere('bot_event_logs', (r) => tsLessThan(r.created_at, nowMs - 3 * 86400000)) + capPerBot('bot_event_logs', 'created_at', 50);
+    const deletedPos = pruneWhere('bot_position_logs', (r) => tsLessThan(r.changed_at, nowMs - 3 * 86400000)) + capPerBot('bot_position_logs', 'changed_at', 30);
+    let deletedAudit = pruneWhere('audit_logs', (r) => {
+      return tsLessThan(r.timestamp, nowMs - 30 * 86400000) || (String(r.category || '').toUpperCase() === 'BOT' && tsLessThan(r.timestamp, nowMs - 7 * 86400000));
+    });
+    const auditTbl = db.tables.get('audit_logs');
+    if (auditTbl && auditTbl.size > 2000) {
+      const rows = [...auditTbl.entries()].sort((a, b) => (Date.parse(b[1].timestamp || 0) || 0) - (Date.parse(a[1].timestamp || 0) || 0));
+      for (const [pk, r] of rows.slice(2000)) {
+        if (!['KEY_REDEEMED', 'USER_REDEEM_KEY', 'REDEEM_KEY'].includes(String(r.action || '').toUpperCase())) {
+          auditTbl.delete(pk);
+          deletedAudit += 1;
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      deleted_write_transactions: deletedWriteTx,
+      deleted_key_transactions: deletedKeyTx,
+      deleted_sessions: deletedSessions,
+      deleted_session_revocations: deletedRev,
+      deleted_outbox_items: deletedOutbox,
+      deleted_pending_allocations: deletedAlloc,
+      deleted_commands: deletedCmds,
+      deleted_locks: deletedLocks,
+      deleted_link_attempts: deletedLinks,
+      deleted_chat_logs: deletedChat,
+      deleted_event_logs: deletedEvents,
+      deleted_position_logs: deletedPos,
+      deleted_audit_logs: deletedAudit
+    };
   }
 };
 
@@ -1999,6 +2093,17 @@ function createMockSupabaseServer({ port = 0, initialData = {} } = {}) {
           deleted.push(t);
         }
 
+        const prefer = String(req.headers['prefer'] || '');
+        if (prefer.includes('count=exact')) {
+          res.setHeader(
+            'content-range',
+            deleted.length === 0 ? '*/0' : `0-${deleted.length - 1}/${deleted.length}`
+          );
+        }
+        if (prefer.includes('return=minimal')) {
+          res.statusCode = 204;
+          return res.end();
+        }
         res.setHeader('content-type', 'application/json');
         return res.end(JSON.stringify(deleted));
       }

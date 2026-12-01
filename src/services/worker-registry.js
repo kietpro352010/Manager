@@ -1183,6 +1183,9 @@ class WorkerRegistry {
       this.summaryCache.set(id, { timestamp: Date.now(), data: safeStatus });
       this.liveHeartbeats.set(id, managerNow);
 
+      const posX = Number.isFinite(Number(safeStatus.position?.x)) ? Math.round(Number(safeStatus.position.x)) : '';
+      const posY = Number.isFinite(Number(safeStatus.position?.y)) ? Math.round(Number(safeStatus.position.y)) : '';
+      const posZ = Number.isFinite(Number(safeStatus.position?.z)) ? Math.round(Number(safeStatus.position.z)) : '';
       const fingerprint = [
         safeStatus.state,
         Boolean(safeStatus.online),
@@ -1199,6 +1202,8 @@ class WorkerRegistry {
         safeStatus.reconnectAttempts || 0,
         safeStatus.health ?? '',
         safeStatus.totemCount ?? 0,
+        `${posX},${posY},${posZ}`,
+        safeStatus.dimension || '',
         safeStatus.inventory?.revision ?? '',
         safeStatus.currentWindow
           ? `${safeStatus.currentWindow.title || ''}:${Array.isArray(safeStatus.currentWindow.slots) ? safeStatus.currentWindow.slots.length : 0}:${safeStatus.currentWindow.revision ?? 0}`
@@ -1230,10 +1235,9 @@ class WorkerRegistry {
       }
 
       const isHeartbeatSource = source === 'worker-heartbeat' || source === 'wispbyte-poll';
-      const isLightweight = Boolean(status?.isLightweight === true || status?.digestUnchanged === true);
       const lastPersistAt = this.lastDbStatusPersistAt.get(id) || 0;
-      const isUnchangedLightweightHeartbeat = !needsProviderHeal && isHeartbeatSource && isLightweight && prevFingerprint === fingerprint;
-      const canCoalesceDbWrite = isUnchangedLightweightHeartbeat && (Date.now() - lastPersistAt < 150000);
+      const isUnchangedHeartbeat = !needsProviderHeal && isHeartbeatSource && prevFingerprint === fingerprint;
+      const canCoalesceDbWrite = isUnchangedHeartbeat && (Date.now() - lastPersistAt < 150000);
 
       if (canCoalesceDbWrite) {
         return { ...existing, status: safeStatus, lastHeartbeat: managerNow };
@@ -1241,7 +1245,7 @@ class WorkerRegistry {
 
       // Delta-only DB heartbeat write: when status + inventory fingerprint in DB is already identical,
       // persist ONLY lastHeartbeat (~48B) instead of re-sending the entire 8-12KB status + 46-slot inventory JSONB!
-      const updatePatch = isUnchangedLightweightHeartbeat
+      const updatePatch = isUnchangedHeartbeat
         ? { lastHeartbeat: managerNow }
         : {
             status: safeStatus,
@@ -1489,9 +1493,32 @@ class WorkerRegistry {
       if (chatLogs.length > MAX_LOGS_PER_BOT) chatLogs.shift();
       this.botChatLogsCache.set(id, chatLogs);
       this.botChatLogRev.set(id, (this.botChatLogRev.get(id) || 0) + 1);
-      if (typeof this.store?.addChatLog === 'function') {
+      const chatText = String(safeEvent.message || '').trim();
+      const isSeparatorOnly = !chatText || /^[=\-*_~#\s]{4,}$/.test(chatText);
+      let isRecentDuplicate = false;
+      if (!isSeparatorOnly) {
+        if (!this._recentChatDbDedupe) this._recentChatDbDedupe = new Map();
+        const dedupeKey = `${id}:${chatText}`;
+        const nowMs = Date.now();
+        const prevAt = this._recentChatDbDedupe.get(dedupeKey) || 0;
+        if (nowMs - prevAt < 30000) {
+          isRecentDuplicate = true;
+        } else {
+          this._recentChatDbDedupe.set(dedupeKey, nowMs);
+          if (this._recentChatDbDedupe.size > 1000) {
+            for (const [k, ts] of this._recentChatDbDedupe) {
+              if (nowMs - ts >= 30000) this._recentChatDbDedupe.delete(k);
+            }
+          }
+        }
+      }
+      if (!isSeparatorOnly && !isRecentDuplicate) {
         const stableBotKey = existing.botNumber ? String(existing.botNumber) : id;
-        void this.store.addChatLog(stableBotKey, safeEvent).catch(() => {});
+        if (typeof this.store?.enqueueChatLog === 'function') {
+          void this.store.enqueueChatLog(stableBotKey, safeEvent).catch(() => {});
+        } else if (typeof this.store?.addChatLog === 'function') {
+          void this.store.addChatLog(stableBotKey, safeEvent).catch(() => {});
+        }
       }
     } else {
       // Coalesce consecutive identical noisy events within 45s (additive with Worker source-side repeatCount)

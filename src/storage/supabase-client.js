@@ -1951,7 +1951,7 @@ class SupabaseAdapter {
         try {
             const res = await fetch(`${this.url}/rest/v1/bot_settings?bot_id=eq.${encodeURIComponent(String(botId))}`, {
                 method: 'DELETE',
-                headers: this.getHeaders(),
+                headers: this.getHeaders({ Prefer: 'return=minimal' }),
                 signal: AbortSignal.timeout(5000)
             });
             return res.ok;
@@ -2035,7 +2035,7 @@ class SupabaseAdapter {
                 actor_role: String(entry.actor?.role || 'system'),
                 actor_ip: String(entry.actor?.ip || '127.0.0.1'),
                 target: entry.target || {},
-                details: String(entry.details || ''),
+                details: String(entry.details || '').slice(0, 1000),
                 status: String(entry.status || 'SUCCESS'),
                 timestamp: entry.timestamp || new Date().toISOString()
             };
@@ -2070,7 +2070,7 @@ class SupabaseAdapter {
                         actor_role: String(entry.actor?.role || 'system'),
                         actor_ip: String(entry.actor?.ip || '127.0.0.1'),
                         target: entry.target || {},
-                        details: String(entry.details || ''),
+                        details: String(entry.details || '').slice(0, 1000),
                         status: String(entry.status || 'SUCCESS'),
                         timestamp: entry.timestamp || new Date().toISOString()
                     });
@@ -2097,7 +2097,7 @@ class SupabaseAdapter {
         if (!this.isEnabled()) return null;
         try {
             const offset = (page - 1) * limit;
-            let query = `select=*&order=timestamp.desc&limit=${limit}&offset=${offset}`;
+            let query = `select=id,bot_id,log_type,category,action,action_label,actor_username,actor_role,actor_ip,target,details,status,timestamp&order=timestamp.desc&limit=${limit}&offset=${offset}`;
             if (logType) {
                 if (logType === 'SYSTEM') {
                     query += `&log_type=in.(SYSTEM,MANAGER)`;
@@ -2162,7 +2162,7 @@ class SupabaseAdapter {
         try {
             const res = await fetch(`${this.url}/rest/v1/audit_logs?id=neq.placeholder_none`, {
                 method: 'DELETE',
-                headers: this.getHeaders(),
+                headers: this.getHeaders({ Prefer: 'return=minimal' }),
                 signal: AbortSignal.timeout(8000)
             });
             return res.ok;
@@ -2225,10 +2225,14 @@ class SupabaseAdapter {
         try {
             const res = await fetch(`${this.url}/rest/v1/manager_backups?name=eq.${encodeURIComponent(name)}`, {
                 method: 'DELETE',
-                headers: { ...this.getHeaders(), Prefer: 'return=representation' },
+                headers: { ...this.getHeaders(), Prefer: 'count=exact,return=minimal' },
                 signal: AbortSignal.timeout(8000)
             });
             if (!res.ok) return false;
+            const range = res.headers?.get?.('content-range') || '';
+            const match = /\/(\d+)$/.exec(range);
+            if (match) return Number(match[1]) > 0;
+            if (res.status === 204) return true;
             const deleted = await res.json().catch(() => null);
             return Array.isArray(deleted) ? deleted.length > 0 : true;
         } catch (err) {
@@ -2237,10 +2241,10 @@ class SupabaseAdapter {
         }
     }
 
-    async pruneBackups(maxKeep = 30) {
+    async pruneBackups(maxKeep = 5) {
         const backups = await this.fetchBackups();
         if (!backups) return false;
-        const extras = backups.slice(Math.max(1, Number(maxKeep) || 30));
+        const extras = backups.slice(Math.max(1, Number(maxKeep) || 5));
         const results = await Promise.all(extras.map(backup => this.deleteBackup(backup.filename)));
         return results.every(Boolean);
     }
@@ -2278,7 +2282,7 @@ class SupabaseAdapter {
                 method: 'POST',
                 headers: {
                     ...this.getHeaders(),
-                    'Prefer': 'resolution=merge-duplicates'
+                    'Prefer': 'resolution=merge-duplicates,return=minimal'
                 },
                 body: JSON.stringify(row)
             }, { timeoutMs: 8000, maxRetries: 2 });
