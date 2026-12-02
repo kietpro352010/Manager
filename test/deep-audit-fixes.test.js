@@ -2249,18 +2249,24 @@ test('AUDIT-R3-10/11/12: Auth reserved usernames & IP limit, Admin /settings/sys
     await srvAdmin.close();
   }
 
-  // 11. Discord resolveLinkedUser elevates ONLY configured adminRoleId/adminUserId (never guild owner), checkBotOwnership blocks numeric mismatch & getWorkerState handles afk
+  // 11. Discord resolveLinkedUser elevates ONLY configured ENV adminUserId (never adminRoleId or guild owner), checkBotOwnership blocks numeric mismatch & getWorkerState handles afk
   const ownerNotElevated = await resolveLinkedUser(
     { guildId: 'guild_r3_11', user: { id: '999999999999999999' }, guild: { id: 'guild_r3_11', ownerId: '999999999999999999' } },
     { accessStore: { getUserByDiscordId: async () => ({ userId: 'usr_owner', username: 'owner', role: 'user' }) }, config: { discordGuildId: 'guild_r3_11', adminRoleId: '111111111111111111' } }
   );
-  assert.strictEqual(ownerNotElevated.role, 'user', 'Guild owner without configured adminRoleId or adminUserId must NOT be elevated to admin');
+  assert.strictEqual(ownerNotElevated.role, 'user', 'Guild owner without configured env adminUserId must NOT be elevated to admin');
 
-  const roleElevated = await resolveLinkedUser(
+  const roleNotElevated = await resolveLinkedUser(
     { guildId: 'guild_r3_11', user: { id: '555555555555555555' }, member: { roles: ['111111111111111111'] }, guild: { id: 'guild_r3_11', ownerId: '999999999999999999' } },
     { accessStore: { getUserByDiscordId: async () => ({ userId: 'usr_mod', username: 'moduser', role: 'user' }) }, config: { discordGuildId: 'guild_r3_11', adminRoleId: '111111111111111111' } }
   );
-  assert.strictEqual(roleElevated.role, 'admin', 'Configured adminRoleId inside allowed guild must elevate user in Discord');
+  assert.strictEqual(roleNotElevated.role, 'user', 'Configured adminRoleId must NOT elevate user to admin in Discord');
+
+  const envAdminElevated = await resolveLinkedUser(
+    { guildId: 'guild_r3_11', user: { id: '777777777777777777' }, member: { roles: [] }, guild: { id: 'guild_r3_11', ownerId: '999999999999999999' } },
+    { accessStore: { getUserByDiscordId: async () => null }, config: { discordGuildId: 'guild_r3_11', adminRoleId: '111111111111111111', adminUserId: '777777777777777777' } }
+  );
+  assert.strictEqual(envAdminElevated.role, 'admin', 'Configured ENV adminUserId must resolve to admin in Discord');
   assert.strictEqual(checkBotOwnership({ role: 'user', assignedBotIds: ['10'] }, '11', { workerId: '11', botNumber: 10 }), false);
   assert.strictEqual(getWorkerState({ status: { state: 'afk' } }).isOnline, true, 'AFK state must be treated as online in Discord');
 
@@ -2717,7 +2723,7 @@ test('AUDIT-R4-09: Discord /wispbyte admin slash command (list/check/add/remove)
     accessStore: { getUserByDiscordId: async () => ({ role: 'admin' }) },
     accessControl: { roleFor: () => 'admin' },
     wispbyteKeepAlive: mockWispManager,
-    config: { discordGuildId: 'guild_wisp_1' }
+    config: { discordGuildId: 'guild_wisp_1', adminUserId: 'admin_123' }
   };
 
   // 3a. /wispbyte list
@@ -2767,6 +2773,18 @@ test('AUDIT-R4-09: Discord /wispbyte admin slash command (list/check/add/remove)
   await handlePanelInteraction(mockButtonInteraction('wispbyte:list', 'admin_123'), adminServices);
   assert.ok(updatedPayload.embeds[0].data.title.includes('WISPBYTE'), 'wispbyte:list button must render list');
 
+  // Non-env Discord user ('admin_456') is rejected even if accessStore/accessControl mocks claim admin
   await handlePanelInteraction(mockButtonInteraction('wispbyte:check', 'admin_456'), adminServices);
-  assert.ok(updatedPayload.embeds[0].data.title.includes('KẾT QUẢ GIA HẠN WISPBYTE'), 'wispbyte:check button must execute check');
+  assert.strictEqual(checkAllCalled, true); // checkAllCalled from 3b above; 4b must NOT re-trigger or render results for non-env user
+  assert.ok(
+    updatedPayload.embeds[0].data.title.includes('CHƯA ĐĂNG NHẬP') || updatedPayload.embeds[0].data.title.includes('TỪ CHỐI'),
+    'wispbyte:check button must reject non-env Discord user'
+  );
+
+  // Matching ENV Discord Admin executes wispbyte:check successfully
+  await handlePanelInteraction(
+    mockButtonInteraction('wispbyte:check', 'admin_789'),
+    { ...adminServices, config: { ...adminServices.config, adminUserId: 'admin_789' } }
+  );
+  assert.ok(updatedPayload.embeds[0].data.title.includes('KẾT QUẢ GIA HẠN WISPBYTE'), 'wispbyte:check button must execute check for ENV admin');
 });

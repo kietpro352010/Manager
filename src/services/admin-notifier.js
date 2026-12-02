@@ -495,10 +495,6 @@ class AdminNotifier {
       if (savedWebhook && typeof savedWebhook === 'object') {
         this.configureWebhook(savedWebhook);
       }
-      const savedAccess = await Promise.resolve(this.store.getSetting('discord_access')).catch(() => null);
-      if (savedAccess?.adminUserId) {
-        this.setAdminUserId(savedAccess.adminUserId);
-      }
     } catch (_) {}
   }
 
@@ -643,16 +639,9 @@ class AdminNotifier {
     }
   }
 
-  async resolveEffectiveAdminDiscordId(targetStore = this.store) {
+  async resolveEffectiveAdminDiscordId(_targetStore = this.store) {
     if (this.adminUserId && /^\d{17,20}$/.test(this.adminUserId)) {
       return this.adminUserId;
-    }
-    if (targetStore && typeof targetStore.getDiscordLink === 'function') {
-      const adminLink = await targetStore.getDiscordLink('admin').catch(() => null);
-      const adminCandidate = String(adminLink?.discord_user_id || adminLink?.discordUserId || '').trim();
-      if (adminLink && String(adminLink.status || 'active').toLowerCase() !== 'revoked' && /^\d{17,20}$/.test(adminCandidate)) {
-        return adminCandidate;
-      }
     }
     return '';
   }

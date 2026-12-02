@@ -108,26 +108,27 @@ async function main() {
 
   let adminRoleId = roleSettings?.adminRoleId || config.adminRoleId;
   let userRoleId = roleSettings?.userRoleId || config.userRoleId;
-  let adminUserId = config.adminUserId || roleSettings?.adminUserId || '';
+  // Single Discord Admin MUST come strictly from Render ENV (never DB discord_access overrides)
+  const adminUserId = config.adminUserId || '';
 
   const accessControl = new AccessControl({ store: accessStore, adminUserId });
-  if (adminRoleId && userRoleId) {
-    accessControl.setRoleIds(adminRoleId, userRoleId);
-    if (!roleSettings?.guildId || !roleSettings?.adminRoleId || !roleSettings?.userRoleId) {
+  if (userRoleId) {
+    const safeAdminRoleId = adminRoleId && adminRoleId !== userRoleId ? adminRoleId : '';
+    accessControl.setRoleIds(safeAdminRoleId, userRoleId);
+    if (!roleSettings?.guildId || !roleSettings?.userRoleId) {
       roleSettings = {
         ...(roleSettings && typeof roleSettings === 'object' ? roleSettings : {}),
         guildId: roleSettings?.guildId || config.discordGuildId,
-        adminRoleId,
+        adminRoleId: safeAdminRoleId,
         userRoleId,
-        ...(adminUserId ? { adminUserId } : {}),
         configuredBy: roleSettings?.configuredBy || 'environment-compat'
       };
       await accessStore.setSetting('discord_access', roleSettings);
     }
-  } else if (adminRoleId || userRoleId) {
+  } else if (adminRoleId) {
     logger.warn('discord_roles_partial_config', {
       hasAdminRoleId: Boolean(adminRoleId),
-      hasUserRoleId: Boolean(userRoleId)
+      hasUserRoleId: false
     });
   }
 
@@ -174,7 +175,7 @@ async function main() {
   const adminNotifier = new AdminNotifier({
     client,
     store: accessStore,
-    adminUserId: roleSettings?.adminUserId || config.adminUserId,
+    adminUserId: config.adminUserId,
     telegramBotToken: config.telegramBotToken,
     telegramChatId: config.telegramChatId,
     encryptionKey: config.encryptionKey,
@@ -188,7 +189,7 @@ async function main() {
     platform: hostPlatform.platform,
     adminRoleId: accessControl.adminRoleId,
     userRoleId: accessControl.userRoleId,
-    adminUserId: adminNotifier.getAdminUserId(),
+    adminUserId: config.adminUserId,
     publicBaseUrl: integrationSettings.publicBaseUrl,
     renderApiKey: integrationSettings.renderApiKey,
     link4mApiToken: integrationSettings.link4mApiToken || config.link4mApiToken || '',
@@ -508,17 +509,15 @@ async function main() {
       try {
         const latestRoleSettings = await accessStore.getSetting('discord_access', { bypassCache: true }).catch(() => null);
         if (latestRoleSettings && typeof latestRoleSettings === 'object') {
-          if (latestRoleSettings.adminRoleId && latestRoleSettings.userRoleId) {
+          if (latestRoleSettings.userRoleId) {
             try {
-              accessControl.setRoleIds(latestRoleSettings.adminRoleId, latestRoleSettings.userRoleId);
+              const latestAdminRole = latestRoleSettings.adminRoleId && latestRoleSettings.adminRoleId !== latestRoleSettings.userRoleId
+                ? latestRoleSettings.adminRoleId
+                : '';
+              accessControl.setRoleIds(latestAdminRole, latestRoleSettings.userRoleId);
               runtimeConfig.adminRoleId = accessControl.adminRoleId;
               runtimeConfig.userRoleId = accessControl.userRoleId;
             } catch (_) {}
-          }
-          if (latestRoleSettings.adminUserId) {
-            accessControl.setAdminUserId(latestRoleSettings.adminUserId);
-            adminNotifier.setAdminUserId(latestRoleSettings.adminUserId);
-            runtimeConfig.adminUserId = adminNotifier.getAdminUserId();
           }
         }
         const latestAdminCreds = await accessStore.getSetting('admin_credentials', { bypassCache: true }).catch(() => null);

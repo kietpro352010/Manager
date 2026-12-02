@@ -962,20 +962,32 @@ async function testCoordinatorCrossCuttingContracts() {
   assert.ok(savedSettings.has('discord_access'), '/admin setup must persist discord_access setting');
   assert.strictEqual(savedSettings.has('discord_roles'), false);
 
-  // 6e. Panel handler ownership casing, adminRole resolution, expired user denial, and timeout notice
+  // 6e. Panel handler ownership casing, ENV-only admin resolution, expired user denial, and timeout notice
   assert.strictEqual(checkBotOwnership({ role: 'user', assignedBotIds: ['BOT-01'] }, 'bot-01'), true);
-  const roleCtrl = new AccessControl({ store: memStore, adminRoleId: '55555555555555555', userRoleId: '66666666666666666' });
-  const linkedAdmin = await resolveLinkedUser({
+  const roleCtrl = new AccessControl({ store: memStore, adminRoleId: '55555555555555555', userRoleId: '66666666666666666', adminUserId: '99999999999999999' });
+  const linkedNonEnvRole = await resolveLinkedUser({
     guildId: '88888888888888888',
     user: { id: '77777777777777777' },
     member: { roles: ['55555555555555555'] },
     guild: { id: '88888888888888888', ownerId: '00000000000000000' }
   }, {
-    config: { discordGuildId: '88888888888888888' },
+    config: { discordGuildId: '88888888888888888', adminUserId: '99999999999999999' },
     accessStore: { async getUserByDiscordId() { return null; } },
     accessControl: roleCtrl
   });
-  assert.strictEqual(linkedAdmin?.role, 'admin', 'resolveLinkedUser must recognize adminRoleId');
+  assert.strictEqual(linkedNonEnvRole, null, 'resolveLinkedUser must NOT elevate adminRoleId without ENV adminUserId');
+
+  const linkedEnvAdmin = await resolveLinkedUser({
+    guildId: '88888888888888888',
+    user: { id: '99999999999999999' },
+    member: { roles: [] },
+    guild: { id: '88888888888888888', ownerId: '00000000000000000' }
+  }, {
+    config: { discordGuildId: '88888888888888888', adminUserId: '99999999999999999' },
+    accessStore: { async getUserByDiscordId() { return null; } },
+    accessControl: roleCtrl
+  });
+  assert.strictEqual(linkedEnvAdmin?.role, 'admin', 'resolveLinkedUser must recognize ENV adminUserId');
 
   const panelReplies = [];
   const makeButtonInteraction = (userId, customId) => ({

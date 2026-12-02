@@ -505,7 +505,7 @@ test('BOT SEARCH BY ID: Supports searching bots by 01, 22, #01, 01,22, IP, host,
   assert.deepStrictEqual(runSearch('node22.wisp', 'user'), [], 'Non-admin must not match host');
 });
 
-test('DISCORD STRICT ADMIN RBAC: Only configured Admin Role & assigned Discord ID qualify; guild owner or foreign server Admin never count', async () => {
+test('DISCORD STRICT ADMIN RBAC: Only single assigned Render ENV Discord ID qualifies; adminRoleId, guild owner or foreign server never count', async () => {
   const { isSuperAdmin, isUserAdmin } = require('../src/discord/handlers/interaction-handler');
   const { hasAuthorizedRole, resolveLinkedUser } = require('../src/discord/handlers/panel-handler');
 
@@ -562,18 +562,18 @@ test('DISCORD STRICT ADMIN RBAC: Only configured Admin Role & assigned Discord I
   assert.strictEqual(isUserAdmin(otherServerOwner, services, { role: 'admin' }), false);
   assert.strictEqual(await hasAuthorizedRole(otherServerOwner, services), false);
 
-  // Member with setup adminRoleId inside allowed guild -> TRUE
+  // Member with setup adminRoleId ONLY inside allowed guild (not env adminUserId) -> NEVER admin
   const roleAdmin = {
     guildId: '777777777777777777',
     user: { id: '444444444444444444' },
     guild: { id: '777777777777777777', ownerId: '888888888888888888' },
     member: { id: '444444444444444444', roles: { cache: new Map([['111111111111111111', {}]]) } }
   };
-  assert.strictEqual(accessControl.roleFor(roleAdmin.member, roleAdmin), 'admin');
-  assert.strictEqual(isSuperAdmin(roleAdmin, services), true);
-  assert.strictEqual(isUserAdmin(roleAdmin, services, null), true);
-  assert.strictEqual(await hasAuthorizedRole(roleAdmin, services), true);
-  assert.strictEqual((await resolveLinkedUser(roleAdmin, services))?.role, 'admin');
+  assert.strictEqual(accessControl.roleFor(roleAdmin.member, roleAdmin), null);
+  assert.strictEqual(isSuperAdmin(roleAdmin, services), false);
+  assert.strictEqual(isUserAdmin(roleAdmin, services, { role: 'admin' }), false);
+  assert.strictEqual(await hasAuthorizedRole(roleAdmin, services), false);
+  assert.strictEqual(await resolveLinkedUser(roleAdmin, services), null);
 
   // Configured Discord ID (adminUserId) -> TRUE
   const envAdmin = {

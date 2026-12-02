@@ -19,81 +19,34 @@ async function getEffectiveAllowedGuildId(config, services) {
   return '';
 }
 
-function extractMemberRoleIds(member) {
-  if (!member) return [];
-  if (Array.isArray(member.roles)) return member.roles.map(String);
-  if (member.roles?.cache) return [...member.roles.cache.keys()].map(String);
-  if (Array.isArray(member._roles)) return member._roles.map(String);
-  return [];
+function getConfiguredAdminUserId(services) {
+  if (services?.config && services.config.adminUserId !== undefined) {
+    return String(services.config.adminUserId || '').trim();
+  }
+  return String(services?.accessControl?.adminUserId || '').trim();
 }
 
-function hasConfiguredAdminRole(interaction, services) {
-  const configuredAdminRoleId = String(services?.accessControl?.adminRoleId || services?.config?.adminRoleId || '').trim();
-  const memberRoles = extractMemberRoleIds(interaction?.member);
-  if (configuredAdminRoleId && memberRoles.includes(configuredAdminRoleId)) {
-    return true;
-  }
-  if (typeof services?.accessControl?.roleFor === 'function') {
-    return services.accessControl.roleFor(interaction?.member, interaction) === 'admin';
-  }
-  return false;
-}
-
-function isSuperAdmin(interaction, services, resolvedAllowedGuildId = undefined) {
-  if (!interaction?.guildId) return false;
-  const userId = interaction?.user?.id;
+function isEnvDiscordAdmin(interactionOrUserId, services) {
+  const userId = typeof interactionOrUserId === 'string'
+    ? String(interactionOrUserId || '').trim()
+    : String(interactionOrUserId?.user?.id || '').trim();
   if (!userId) return false;
-
-  // 1. Configured Admin Discord User ID (env / discord_access setting)
-  const isConfiguredAdmin = Boolean(
-    (services?.config?.adminUserId && services.config.adminUserId === userId) ||
-    (services?.accessControl?.adminUserId && services.accessControl.adminUserId === userId)
-  );
-  if (isConfiguredAdmin) return true;
-
-  // 2. Setup Admin Role strictly scoped to configured guild (never guild ownership or raw Discord Administrator perm)
-  const allowedGuildId = resolvedAllowedGuildId !== undefined
-    ? String(resolvedAllowedGuildId || '').trim()
-    : String(services?.config?.discordGuildId || '').trim();
-  const isAllowedGuild = Boolean(allowedGuildId && interaction.guildId === allowedGuildId);
-  if (!isAllowedGuild) return false;
-
-  return hasConfiguredAdminRole(interaction, services);
+  const configuredAdminId = getConfiguredAdminUserId(services);
+  return Boolean(configuredAdminId && userId === configuredAdminId);
 }
 
-function isUserAdmin(interaction, services, user, resolvedAllowedGuildId = undefined) {
+function isSuperAdmin(interaction, services, _resolvedAllowedGuildId = undefined) {
   if (!interaction?.guildId) return false;
-  const userId = interaction?.user?.id;
-  if (!userId) return false;
-
-  // 1. Configured Admin Discord User ID (env / discord_access setting)
-  if (services?.config?.adminUserId && services.config.adminUserId === userId) return true;
-  if (services?.accessControl?.adminUserId && services.accessControl.adminUserId === userId) return true;
-
-  // 2. Setup Admin Role strictly scoped to configured guild (never guild ownership or raw Discord Administrator perm)
-  const allowedGuildId = resolvedAllowedGuildId !== undefined
-    ? String(resolvedAllowedGuildId || '').trim()
-    : String(services?.config?.discordGuildId || '').trim();
-  const isAllowedGuild = Boolean(allowedGuildId && interaction.guildId === allowedGuildId);
-
-  if (isAllowedGuild && hasConfiguredAdminRole(interaction, services)) {
-    return true;
-  }
-
-  // 3. Fallback only when no Discord admin ID/role is configured (for isolated E2E mocks)
-  const hasDiscordAdminConfig = Boolean(
-    services?.config?.adminUserId ||
-    services?.accessControl?.adminUserId ||
-    services?.config?.adminRoleId ||
-    services?.accessControl?.adminRoleId
-  );
-  if (!hasDiscordAdminConfig && user?.role === 'admin' && String(user?.status || 'active').toLowerCase() !== 'disabled') {
-    return true;
-  }
-
-  return false;
+  return isEnvDiscordAdmin(interaction, services);
 }
 
+function isUserAdmin(interaction, services, _user = null, _resolvedAllowedGuildId = undefined) {
+  if (!interaction?.guildId) return false;
+  return isEnvDiscordAdmin(interaction, services);
+}
+
+exports.getConfiguredAdminUserId = getConfiguredAdminUserId;
+exports.isEnvDiscordAdmin = isEnvDiscordAdmin;
 exports.isSuperAdmin = isSuperAdmin;
 exports.isUserAdmin = isUserAdmin;
 exports.getEffectiveAllowedGuildId = getEffectiveAllowedGuildId;
@@ -188,8 +141,16 @@ async function rejectOutsideGuild(interaction, logger, allowedGuildOrConfig, ser
     const subcommand = interaction?.isChatInputCommand?.() && interaction.commandName === 'admin'
       ? (() => { try { return interaction.options?.getSubcommand?.(false); } catch { return null; } })()
       : null;
-    const configuredAdminId = services?.config?.adminUserId || services?.accessControl?.adminUserId || '';
-    const isBootstrapSetup = subcommand === 'setup' && Boolean(configuredAdminId && interaction?.user?.id === configuredAdminId);
+    const envServices = services?.config?.adminUserId !== undefined
+      ? services
+      : {
+          ...(services || {}),
+          config: {
+            ...(allowedGuildOrConfig && typeof allowedGuildOrConfig === 'object' ? allowedGuildOrConfig : {}),
+            ...(services?.config || {})
+          }
+        };
+    const isBootstrapSetup = subcommand === 'setup' && isEnvDiscordAdmin(interaction, envServices);
     if (isBootstrapSetup) {
       return false;
     }
@@ -281,16 +242,12 @@ function attachInteractionHandler(client, { config, services, logger }) {
           }
         }
 
-        // Admin command authorization check
+        // Admin command authorization check (strictly single Discord User ID from Render ENV)
         if (['admin', 'wispbyte', 'check', 'kbot', 'diemadmin'].includes(interaction.commandName)) {
-          const allowedGuildId = await getEffectiveAllowedGuildId(config, services);
-          const user = (services?.accessStore?.getUserByDiscordId && typeof resolveLinkedUser === 'function')
-            ? await resolveLinkedUser(interaction, services)
-            : null;
-          const allowed = isUserAdmin(interaction, services, user, allowedGuildId);
+          const allowed = isUserAdmin(interaction, services);
           if (!allowed) {
             return safeEditReply(interaction, {
-              content: '⛔ Bạn không có quyền truy cập lệnh Quản trị viên (Admin).',
+              content: '⛔ Bạn không có quyền truy cập lệnh Quản trị viên (chỉ ID Discord Admin duy nhất trong ENV Render mới được phép sử dụng).',
               allowedMentions: { parse: [] }
             });
           }
@@ -344,6 +301,8 @@ module.exports = {
   attachInteractionHandler,
   safeDeferReply,
   isIgnorableDiscordError,
+  getConfiguredAdminUserId,
+  isEnvDiscordAdmin,
   isSuperAdmin,
   isUserAdmin,
   hasAuthorizedRole,

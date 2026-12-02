@@ -180,7 +180,7 @@ async function main() {
     ];
 
     const mockServices = {
-      config: { adminUsername: 'admin', discordGuildId: '999999999999999999' },
+      config: { adminUsername: 'admin', adminUserId: 'admin_discord', discordGuildId: '999999999999999999' },
       accessStore: {
         getUserByDiscordId: async () => ({
           id: 'usr_admin',
@@ -244,7 +244,7 @@ async function main() {
 
     const dispatched = [];
     const mockServices = {
-      config: { adminUsername: 'admin', discordGuildId: '999999999999999999' },
+      config: { adminUsername: 'admin', adminUserId: 'admin_discord', discordGuildId: '999999999999999999' },
       accessStore: {
         getUserByDiscordId: async () => ({
           id: 'usr_charlie',
@@ -295,7 +295,7 @@ async function main() {
 
     const dispatched = [];
     const mockServices = {
-      config: { adminUsername: 'admin', discordGuildId: '999999999999999999' },
+      config: { adminUsername: 'admin', adminUserId: 'admin_discord', discordGuildId: '999999999999999999' },
       accessStore: {
         getUserByDiscordId: async () => ({
           id: 'usr_cust',
@@ -624,7 +624,7 @@ async function main() {
     assert.strictEqual(workerRecord.status.state, 'maintenance');
 
     const mockServices = {
-      config: { adminUsername: 'admin', discordGuildId: '999999999999999999' },
+      config: { adminUsername: 'admin', adminUserId: 'admin_discord', discordGuildId: '999999999999999999' },
       accessStore: {
         getUserByDiscordId: async () => ({
           id: 'usr_admin',
@@ -817,7 +817,7 @@ async function main() {
     const dispatched = [];
 
     const mockServices = {
-      config: { adminUsername: 'admin', discordGuildId: '999999999999999999' },
+      config: { adminUsername: 'admin', adminUserId: 'admin_discord', discordGuildId: '999999999999999999' },
       accessControl: {
         isEntitled: () => false
       },

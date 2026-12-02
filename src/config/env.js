@@ -117,15 +117,24 @@ function loadConfig(env = process.env) {
 
   const adminRoleId = String(env.ADMIN_ROLE_ID || '').trim();
   const userRoleId = String(env.USER_ROLE_ID || '').trim();
-  const adminUserId = String(env.ADMIN_DISCORD_USER_ID || env.ADMIN_USER_ID || env.DISCORD_ADMIN_USER_ID || env.DISCORD_ADMIN_ID || '').trim();
+  const adminUserId = String(env.ADMIN_DISCORD_USER_ID || env.ADMIN_USER_ID || env.DISCORD_ADMIN_USER_ID || env.DISCORD_ADMIN_ID || env.ADMIN_ID || '').trim();
   const adminUsername = String(env.ADMIN_USERNAME || 'admin').trim();
   const adminPassword = String(env.ADMIN_PASSWORD || '').trim();
   if (adminPassword && (adminPassword.length < 6 || adminPassword.length > 256)) {
     throw new Error('ADMIN_PASSWORD must contain 6–256 characters when configured.');
   }
 
-  if ((adminRoleId || userRoleId) && (![adminRoleId, userRoleId].every((id) => /^\d{17,20}$/.test(id)) || adminRoleId === userRoleId)) {
-    throw new Error('If role IDs are set in the environment, ADMIN_ROLE_ID and USER_ROLE_ID must both be valid and different.');
+  if (adminUserId && !/^\d{17,20}$/.test(adminUserId)) {
+    throw new Error('ADMIN_DISCORD_USER_ID (or ADMIN_USER_ID) must be a valid Discord user ID (17-20 digits).');
+  }
+  if (adminRoleId && !/^\d{17,20}$/.test(adminRoleId)) {
+    throw new Error('ADMIN_ROLE_ID must be a valid Discord role ID (17-20 digits) when configured.');
+  }
+  if (userRoleId && !/^\d{17,20}$/.test(userRoleId)) {
+    throw new Error('USER_ROLE_ID must be a valid Discord role ID (17-20 digits) when configured.');
+  }
+  if (adminRoleId && userRoleId && adminRoleId === userRoleId) {
+    throw new Error('ADMIN_ROLE_ID and USER_ROLE_ID must be different Discord role IDs.');
   }
 
   const discordToken = required(env, 'DISCORD_TOKEN');

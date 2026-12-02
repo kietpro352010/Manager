@@ -38,14 +38,14 @@ test('DISCORD-RBAC-01: hasAuthorizedRole correctly identifies role status', asyn
   };
   assert.strictEqual(await hasAuthorizedRole(userInteraction, mockServices), true);
 
-  // 3. User with admin_role -> TRUE
+  // 3. User with admin_role ONLY (no user_role, not env adminUserId) -> FALSE
   const adminInteraction = {
     guildId: 'guild_rbac_1',
     user: { id: '444444444444444444' },
     member: { roles: { cache: new Map([['111111111111111111', {}]]) } },
     guild: { id: 'guild_rbac_1', ownerId: '888888888888888888' }
   };
-  assert.strictEqual(await hasAuthorizedRole(adminInteraction, mockServices), true);
+  assert.strictEqual(await hasAuthorizedRole(adminInteraction, mockServices), false);
 
   // 4. Guild Owner WITHOUT configured role or adminUserId -> FALSE (strict RBAC: only configured role & env ID)
   const ownerInteraction = {
@@ -647,5 +647,307 @@ test('DISCORD-RBAC-06: 1:1 link conflict grace, role self-healing on /login, pub
   assert.strictEqual((await pointsService.getProfile({ guildId: 'guild_ux_1', userId: '444444444444444444' })).points, 10);
 
   pointsService.stop();
+});
+
+test('DISCORD-RBAC-07: Single Render ENV Discord Admin only (adminRoleId, DB overrides, fail-closed, login_modal, notifier)', async () => {
+  const { MockDiscordClient, SyntheticInteraction } = require('./e2e/harness/mock-discord');
+  const { loadConfig } = require('../src/config/env');
+  const { AccessControl } = require('../src/services/access-control');
+  const { AdminNotifier } = require('../src/services/admin-notifier');
+  const { resolveLoggedInPointsUser } = require('../src/services/discord-points-service');
+  const { isSuperAdmin, isUserAdmin } = require('../src/discord/handlers/interaction-handler');
+  const {
+    resolveLinkedUser,
+    resolveActiveDiscordAccountLink
+  } = require('../src/discord/handlers/panel-handler');
+  const adminCommand = require('../src/discord/commands/admin');
+  const wispbyteCommand = require('../src/discord/commands/wispbyte');
+  const checkCommand = require('../src/discord/commands/check');
+  const kbotCommand = require('../src/discord/commands/kbot');
+  const diemadminCommand = require('../src/discord/commands/diemadmin');
+  const botsCommand = require('../src/discord/commands/bots');
+
+  const ENV_ADMIN_ID = '999999999999999998';
+  const FAKE_ADMIN_ID = '444444444444444447';
+  const ADMIN_ROLE_ID = '111111111111111111';
+  const USER_ROLE_ID = '222222222222222222';
+  const GUILD_ID = '777777777777777777';
+
+  // 1. env.js allows USER_ROLE_ID standalone without ADMIN_ROLE_ID, and rejects bad ADMIN_DISCORD_USER_ID
+  const baseEnv = {
+    DISCORD_TOKEN: 'OTk5OTk5OTk5OTk5OTk5OTk5.fake.token',
+    SUPABASE_URL: 'http://127.0.0.1:54321',
+    SUPABASE_SECRET_KEY: 'sb_secret_test_key_value_123456',
+    MANAGER_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    ADMIN_DISCORD_USER_ID: ENV_ADMIN_ID,
+    USER_ROLE_ID
+  };
+  const cfgUserOnly = loadConfig(baseEnv);
+  assert.strictEqual(cfgUserOnly.adminUserId, ENV_ADMIN_ID);
+  assert.strictEqual(cfgUserOnly.userRoleId, USER_ROLE_ID);
+  assert.strictEqual(cfgUserOnly.adminRoleId, '');
+  assert.throws(() => loadConfig({ ...baseEnv, ADMIN_DISCORD_USER_ID: 'not-a-snowflake' }));
+
+  // 2. AccessControl accepts userRoleId standalone without adminRoleId, and ignores adminRoleId in roleFor()
+  const ac = new AccessControl({ store: { getAccess: async () => null }, adminUserId: ENV_ADMIN_ID });
+  ac.setRoleIds('', USER_ROLE_ID);
+  assert.strictEqual(ac.isConfigured(), true);
+  ac.setRoleIds(ADMIN_ROLE_ID, USER_ROLE_ID);
+  assert.strictEqual(ac.roleFor({ id: FAKE_ADMIN_ID, roles: [ADMIN_ROLE_ID] }), null);
+  assert.strictEqual(ac.roleFor({ id: FAKE_ADMIN_ID, roles: [ADMIN_ROLE_ID, USER_ROLE_ID] }), 'user');
+  assert.strictEqual(ac.roleFor({ id: ENV_ADMIN_ID, roles: [] }), 'admin');
+
+  // 3. Attacker holding adminRoleId + Guild Owner + Administrator + even a stale DB 'admin' row
+  const storedLinks = new Map([
+    [FAKE_ADMIN_ID, { id: 'admin', userId: 'admin', username: 'admin', role: 'admin', status: 'active', isPermanent: true }]
+  ]);
+  const storedRawLinks = new Map([
+    [FAKE_ADMIN_ID, { discord_user_id: FAKE_ADMIN_ID, username: 'admin', status: 'active' }]
+  ]);
+  let unlinkCount = 0;
+  let notifierDmTargets = [];
+  const audits = [];
+  const savedSettings = new Map([
+    ['discord_access', { guildId: GUILD_ID, adminRoleId: ADMIN_ROLE_ID, userRoleId: USER_ROLE_ID, adminUserId: FAKE_ADMIN_ID }]
+  ]);
+
+  const services = {
+    config: {
+      discordGuildId: GUILD_ID,
+      adminUsername: 'admin',
+      adminPassword: 'StrongAdminPass!123',
+      adminRoleId: ADMIN_ROLE_ID,
+      userRoleId: USER_ROLE_ID,
+      adminUserId: ENV_ADMIN_ID
+    },
+    accessControl: ac,
+    registry: {
+      getAdminPassword: () => null,
+      list: async () => [{ workerId: 'w-01', botNumber: 1, name: 'Alpha', status: { online: true, state: 'online' } }]
+    },
+    wispbyteKeepAlive: {
+      getAccounts: async () => [],
+      checkAll: async () => ({ results: [], total: 0, okCount: 0, expiredCount: 0 })
+    },
+    discordClient: {
+      guilds: {
+        cache: new Map([[GUILD_ID, { id: GUILD_ID, name: 'KingMC', memberCount: 50 }]])
+      },
+      isReady: () => true,
+      ws: { ping: 20 }
+    },
+    discordPoints: {
+      adminAdjustPoints: async () => ({ beforePoints: 0, afterPoints: 10, delta: 10, clampedToZero: false })
+    },
+    accessStore: {
+      adapter: { ping: async () => ({ ok: true }) },
+      getSetting: async (k) => savedSettings.get(k) || null,
+      setSetting: async (k, v) => { savedSettings.set(k, v); return v; },
+      getUserByDiscordId: async (id) => storedLinks.get(id) || null,
+      getDiscordLink: async (id) => (id === 'admin'
+        ? { discord_user_id: FAKE_ADMIN_ID, username: 'admin', status: 'active' }
+        : (storedRawLinks.get(id) || null)),
+      linkDiscord: async (uid, uname, mid) => {
+        const rec = { id: mid, userId: mid, username: uname, role: uname === 'admin' ? 'admin' : 'user', status: 'active', isPermanent: true };
+        storedLinks.set(uid, rec);
+        storedRawLinks.set(uid, { discord_user_id: uid, username: uname, status: 'active' });
+        return { ok: true };
+      },
+      unlinkDiscord: async (uid) => {
+        unlinkCount += 1;
+        storedLinks.delete(uid);
+        storedRawLinks.delete(uid);
+        return true;
+      },
+      addAudit: async (entry) => { audits.push(entry); }
+    }
+  };
+
+  const fakeAdminMember = {
+    id: FAKE_ADMIN_ID,
+    roles: {
+      cache: new Map([[ADMIN_ROLE_ID, {}]]),
+      add: async () => true,
+      remove: async () => true
+    },
+    permissions: { has: () => true }
+  };
+
+  const attackerBase = {
+    guildId: GUILD_ID,
+    guild: { id: GUILD_ID, ownerId: FAKE_ADMIN_ID },
+    user: { id: FAKE_ADMIN_ID },
+    member: fakeAdminMember,
+    memberPermissions: { has: () => true }
+  };
+
+  assert.strictEqual(isSuperAdmin(attackerBase, services), false);
+  assert.strictEqual(isUserAdmin(attackerBase, services, { role: 'admin', status: 'active' }), false);
+  assert.strictEqual(await hasAuthorizedRole(attackerBase, services), false);
+  assert.strictEqual(await resolveLinkedUser(attackerBase, services), null);
+  assert.strictEqual(await resolveLoggedInPointsUser(FAKE_ADMIN_ID, services), null);
+  assert.strictEqual(await resolveActiveDiscordAccountLink(FAKE_ADMIN_ID, services), null);
+  assert.ok(unlinkCount >= 1, 'Stale non-env admin link must be unlinked automatically');
+
+  // Empty config.adminUserId fails closed for everyone
+  const emptyEnvServices = {
+    ...services,
+    config: { ...services.config, adminUserId: '' },
+    accessControl: new AccessControl({ store: { getAccess: async () => null }, adminRoleId: ADMIN_ROLE_ID, userRoleId: USER_ROLE_ID, adminUserId: '' })
+  };
+  assert.strictEqual(isSuperAdmin({ ...attackerBase, user: { id: ENV_ADMIN_ID } }, emptyEnvServices), false);
+  assert.strictEqual(isUserAdmin({ ...attackerBase, user: { id: ENV_ADMIN_ID } }, emptyEnvServices, { role: 'admin' }), false);
+
+  // Admin commands execute() must deny attacker holding adminRoleId
+  const adminSetupCmd = {
+    ...attackerBase,
+    options: {
+      getSubcommand: () => 'setup',
+      getRole: () => ({ id: USER_ROLE_ID })
+    }
+  };
+  assert.ok((await adminCommand.execute(adminSetupCmd, services)).embeds[0].data.title.includes('TỪ CHỐI TRUY CẬP'));
+  assert.ok((await wispbyteCommand.execute({ ...attackerBase, options: { getSubcommand: () => 'list' } }, services)).embeds[0].data.title.includes('TỪ CHỐI TRUY CẬP'));
+  assert.ok((await checkCommand.execute(attackerBase, services)).embeds[0].data.title.includes('TỪ CHỐI TRUY CẬP'));
+  assert.ok((await kbotCommand.execute(attackerBase, services)).embeds[0].data.title.includes('TỪ CHỐI TRUY CẬP'));
+  assert.ok((await diemadminCommand.execute({ ...attackerBase, options: { getSubcommand: () => 'cong', getUser: () => ({ id: '123456789012345678', bot: false }), getInteger: () => 5 } }, services)).embeds[0].data.title.includes('TỪ CHỐI TRUY CẬP'));
+
+  // Attacker with valid admin password CANNOT log in as Web 'admin' via login_modal
+  const client = new MockDiscordClient();
+  attachInteractionHandler(client, {
+    config: services.config,
+    services,
+    logger: { warn: () => {}, info: () => {}, error: () => {} }
+  });
+  const waitSettled = async (inter) => {
+    await inter.waitForResponse(1500);
+    const deadline = Date.now() + 1500;
+    while (Date.now() < deadline && inter.responses.length === 1 && (inter.responses[0].type === 'deferReply' || inter.responses[0].type === 'deferUpdate')) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+
+  const attackerLoginModal = new SyntheticInteraction({
+    type: 'modal',
+    customId: 'login_modal',
+    guildId: GUILD_ID,
+    userId: FAKE_ADMIN_ID,
+    fields: { login_username: 'admin', login_password: 'StrongAdminPass!123' },
+    member: fakeAdminMember
+  });
+  client.emit('interactionCreate', attackerLoginModal);
+  await waitSettled(attackerLoginModal);
+  const attackerLoginEmbed = attackerLoginModal.getEmbeds()[0]?.data || attackerLoginModal.getEmbeds()[0];
+  assert.ok(attackerLoginEmbed?.title?.includes('TỪ CHỐI ĐĂNG NHẬP ADMIN'));
+  assert.strictEqual(storedLinks.has(FAKE_ADMIN_ID), false);
+  assert.ok(audits.some((a) => a.action === 'DISCORD_LOGIN_BLOCKED_NON_ENV_ADMIN' && a.actorId === FAKE_ADMIN_ID));
+
+  // Attacker denied on admin_password_modal, admin:status, wispbyte:check, status_monitor:refresh, kbot:refresh_servers
+  for (const cid of ['status_monitor:refresh', 'kbot:refresh_servers']) {
+    const btn = new SyntheticInteraction({
+      type: 'button',
+      customId: cid,
+      guildId: GUILD_ID,
+      userId: FAKE_ADMIN_ID,
+      member: fakeAdminMember
+    });
+    client.emit('interactionCreate', btn);
+    await waitSettled(btn);
+    assert.ok(String(btn.getLastReply()?.content || '').includes('Chỉ Quản trị viên'), `${cid} must deny adminRoleId holder`);
+  }
+
+  const attackerPwModal = new SyntheticInteraction({
+    type: 'modal',
+    customId: 'admin_password_modal',
+    guildId: GUILD_ID,
+    userId: FAKE_ADMIN_ID,
+    fields: { new_password: 'NewPassword123!' },
+    member: fakeAdminMember
+  });
+  client.emit('interactionCreate', attackerPwModal);
+  await waitSettled(attackerPwModal);
+  assert.ok((attackerPwModal.getEmbeds()[0]?.data || attackerPwModal.getEmbeds()[0])?.title?.includes('TỪ CHỐI TRUY CẬP'));
+
+  // Attacker WITH userRoleId attempting admin:status / wispbyte:check (and linked regular user attempting admin:status) sees denial
+  const userRoledMember = { roles: { cache: new Map([[USER_ROLE_ID, {}], [ADMIN_ROLE_ID, {}]]) } };
+  const btnActors = [
+    { cid: 'admin:status', uid: '444444444444444448' },
+    { cid: 'wispbyte:check', uid: '444444444444444449' }
+  ];
+  for (const { cid, uid } of btnActors) {
+    storedLinks.set(uid, { id: `usr_${uid}`, userId: `usr_${uid}`, username: `u_${uid}`, role: 'user', status: 'active', isPermanent: true });
+    const btn = new SyntheticInteraction({
+      type: 'button',
+      customId: cid,
+      guildId: GUILD_ID,
+      userId: uid,
+      member: userRoledMember
+    });
+    client.emit('interactionCreate', btn);
+    await waitSettled(btn);
+    const e = btn.getEmbeds()[0]?.data || btn.getEmbeds()[0];
+    assert.ok(e?.title?.includes('TỪ CHỐI QUYỀN HẠN'), `${cid} must reject linked non-env user with TỪ CHỐI QUYỀN HẠN`);
+  }
+
+  // AdminNotifier must ignore discord_access.adminUserId in DB and getDiscordLink('admin')
+  const notifier = new AdminNotifier({
+    client: {
+      users: {
+        fetch: async (uid) => {
+          notifierDmTargets.push(uid);
+          return { send: async () => true };
+        }
+      }
+    },
+    store: services.accessStore,
+    adminUserId: ENV_ADMIN_ID
+  });
+  await notifier._refreshSettingsFromStoreIfStale(0);
+  assert.strictEqual(notifier.getAdminUserId(), ENV_ADMIN_ID);
+  assert.strictEqual(await notifier.resolveEffectiveAdminDiscordId(services.accessStore), ENV_ADMIN_ID);
+  await notifier.dispatchDm({ source: 'Test', event: 'dm_check', message: 'hi', level: 'warn' });
+  assert.deepStrictEqual(notifierDmTargets, [ENV_ADMIN_ID]);
+
+  const unconfiguredNotifier = new AdminNotifier({ client: null, store: services.accessStore, adminUserId: '' });
+  assert.strictEqual(await unconfiguredNotifier.resolveEffectiveAdminDiscordId(services.accessStore), '');
+
+  // Single ENV Admin WITHOUT any Discord role SUCCEEDS everywhere and can run /admin setup with user_role only
+  const envAdminInteraction = {
+    guildId: GUILD_ID,
+    guild: { id: GUILD_ID, ownerId: '000000000000000000' },
+    user: { id: ENV_ADMIN_ID },
+    member: { id: ENV_ADMIN_ID, roles: { cache: new Map() } }
+  };
+  assert.strictEqual(isSuperAdmin(envAdminInteraction, services), true);
+  assert.strictEqual(isUserAdmin(envAdminInteraction, services), true);
+  assert.strictEqual(await hasAuthorizedRole(envAdminInteraction, services), true);
+  assert.strictEqual((await resolveLinkedUser(envAdminInteraction, services))?.role, 'admin');
+
+  const botsView = await botsCommand.execute(envAdminInteraction, services);
+  assert.ok(botsView.embeds[0].data.description.includes('Alpha'));
+
+  const setupNoAdminRoleRes = await adminCommand.execute({
+    ...envAdminInteraction,
+    options: {
+      getSubcommand: () => 'setup',
+      getRole: (name) => (name === 'user_role' ? { id: USER_ROLE_ID } : null)
+    }
+  }, services);
+  assert.ok(setupNoAdminRoleRes.embeds[0].data.title.includes('THIẾT LẬP THÀNH CÔNG'));
+  assert.strictEqual(savedSettings.get('discord_access').adminUserId, ENV_ADMIN_ID);
+
+  const envLoginModal = new SyntheticInteraction({
+    type: 'modal',
+    customId: 'login_modal',
+    guildId: GUILD_ID,
+    userId: ENV_ADMIN_ID,
+    fields: { login_username: 'admin', login_password: 'StrongAdminPass!123' },
+    member: { roles: { cache: new Map() } }
+  });
+  client.emit('interactionCreate', envLoginModal);
+  await waitSettled(envLoginModal);
+  const envLoginEmbed = envLoginModal.getEmbeds()[0]?.data || envLoginModal.getEmbeds()[0];
+  assert.ok(envLoginEmbed?.title?.includes('ĐĂNG NHẬP THÀNH CÔNG'));
+  assert.strictEqual(storedLinks.get(ENV_ADMIN_ID)?.role, 'admin');
 });
 

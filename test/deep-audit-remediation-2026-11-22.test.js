@@ -217,7 +217,7 @@ test('DISCORD-01, DISCORD-02, DISCORD-12, DISCORD-13: Strict Admin recognition v
   };
 
   assert.equal(isSuperAdmin({ guildId: '888888888888888888', user: { id: '111111111111111111' } }, svcWithRoleAndId), true);
-  assert.equal(isSuperAdmin({ guildId: '999999999999999999', user: { id: '444444444444444444' }, member: { roles: ['333333333333333333'] }, guild: { ownerId: '222222222222222222' } }, svcWithRoleAndId), true);
+  assert.equal(isSuperAdmin({ guildId: '999999999999999999', user: { id: '444444444444444444' }, member: { roles: ['333333333333333333'] }, guild: { ownerId: '222222222222222222' } }, svcWithRoleAndId), false);
   assert.equal(isSuperAdmin({ guildId: '777777777777777777', user: { id: '444444444444444444' }, member: { roles: ['333333333333333333'] }, guild: { ownerId: '222222222222222222' } }, svcWithRoleAndId), false);
   assert.equal(isSuperAdmin({ guildId: '999999999999999999', user: { id: '222222222222222222' }, guild: { ownerId: '222222222222222222' }, memberPermissions: { has: () => true } }, svcWithRoleAndId), false);
   assert.equal(isSuperAdmin({ guildId: '777777777777777777', user: { id: '222222222222222222' }, guild: { ownerId: '222222222222222222' } }, { config: {}, accessControl: {} }, ''), false);

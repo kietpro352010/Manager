@@ -21,12 +21,11 @@ function checkSuperAdmin(interaction, services, allowedGuildId) {
 
 const definition = new SlashCommandBuilder()
   .setName('admin')
-  .setDescription('Bảng điều khiển và quản trị hệ thống Enterprise (Dành riêng cho Admin)')
+  .setDescription('Bảng điều khiển và quản trị hệ thống Enterprise (Chỉ Admin ID trong Render ENV)')
   .addSubcommand((cmd) =>
-    cmd.setName('setup').setDescription('Thiết lập cấu hình phân quyền Admin/User Role cho Discord Server này')
-      .addRoleOption((opt) => opt.setName('admin_role').setDescription('Role dành cho Quản trị viên (Admin)').setRequired(true))
+    cmd.setName('setup').setDescription('Thiết lập User Role và khóa quyền máy chủ Discord cho hệ thống')
       .addRoleOption((opt) => opt.setName('user_role').setDescription('Role dành cho Thành viên thuê bot (User)').setRequired(true))
-      .addUserOption((opt) => opt.setName('admin_user').setDescription('User Discord được chỉ định làm SuperAdmin (tùy chọn)').setRequired(false))
+      .addRoleOption((opt) => opt.setName('admin_role').setDescription('Tùy chọn (KHÔNG cấp quyền Admin — quyền Admin khóa cứng theo Render ENV)').setRequired(false))
   )
   .addSubcommand((cmd) =>
     cmd.setName('password').setDescription('Thiết lập hoặc đổi mật khẩu Web cho tài khoản Quản trị viên (admin)')
@@ -50,7 +49,7 @@ async function execute(interaction, services) {
     if (!newPassword) {
       if (!checkSuperAdmin(interaction, services, allowedGuildId)) {
         return {
-          embeds: [embed('⛔ TỪ CHỐI TRUY CẬP', 'Chỉ Admin được gán biến môi trường hoặc có Admin Role đã thiết lập mới có quyền đổi mật khẩu quản trị viên.', 0xef4444)]
+          embeds: [embed('⛔ TỪ CHỐI TRUY CẬP', 'Chỉ tài khoản Discord Admin duy nhất được cấu hình trong biến môi trường Render (`ADMIN_DISCORD_USER_ID`) mới có quyền đổi mật khẩu quản trị viên.', 0xef4444)]
         };
       }
       if (typeof interaction.showModal === 'function' && !interaction.deferred && !interaction.replied) {
@@ -78,31 +77,33 @@ async function execute(interaction, services) {
   if (subcommand === 'setup') {
     if (!checkSuperAdmin(interaction, services, allowedGuildId)) {
       return {
-        embeds: [embed('⛔ TỪ CHỐI TRUY CẬP', 'Chỉ Admin được gán biến môi trường hoặc có Admin Role đã thiết lập mới có quyền chạy setup.', 0xef4444)]
+        embeds: [embed('⛔ TỪ CHỐI TRUY CẬP', 'Chỉ tài khoản Discord Admin duy nhất được cấu hình trong biến môi trường Render (`ADMIN_DISCORD_USER_ID`) mới có quyền chạy setup.', 0xef4444)]
       };
     }
 
     const adminRole = interaction.options.getRole('admin_role');
     const userRole = interaction.options.getRole('user_role');
-    const adminUser = interaction.options.getUser('admin_user');
 
-    if (adminRole.id === userRole.id) {
+    if (!userRole?.id) {
+      return {
+        embeds: [embed('❌ LỖI CẤU HÌNH', 'Vui lòng chọn **User Role** hợp lệ.', 0xef4444)]
+      };
+    }
+
+    if (adminRole && adminRole.id === userRole.id) {
       return {
         embeds: [embed('❌ LỖI CẤU HÌNH', 'Role Admin và Role User phải là hai role khác nhau.', 0xef4444)]
       };
     }
 
-    services.accessControl.setRoleIds(adminRole.id, userRole.id);
-    if (adminUser) {
-      services.accessControl.setAdminUserId(adminUser.id);
-      services.adminNotifier?.setAdminUserId?.(adminUser.id);
-    }
+    const envAdminId = String(services.config?.adminUserId || services.accessControl?.adminUserId || '').trim();
+    services.accessControl.setRoleIds(adminRole?.id || '', userRole.id);
 
     await services.accessStore.setSetting('discord_access', {
       guildId: interaction.guildId || services.config?.discordGuildId || '',
-      adminRoleId: adminRole.id,
+      adminRoleId: adminRole?.id || '',
       userRoleId: userRole.id,
-      adminUserId: adminUser ? adminUser.id : (services.accessControl?.adminUserId || services.config.adminUserId || ''),
+      adminUserId: envAdminId,
       configuredBy: interaction.user?.id || 'discord-setup'
     });
 
@@ -110,7 +111,7 @@ async function execute(interaction, services) {
       action: 'DISCORD_ADMIN_SETUP',
       actorId: interaction.user?.id || 'discord-setup',
       targetId: interaction.guildId || '',
-      details: { adminRoleId: adminRole.id, userRoleId: userRole.id, adminUserId: adminUser?.id || null }
+      details: { adminRoleId: adminRole?.id || null, userRoleId: userRole.id, adminUserId: envAdminId || null }
     }).catch(() => null);
 
     // Tự động đồng bộ slash commands vào server này ngay lập tức
@@ -131,9 +132,10 @@ async function execute(interaction, services) {
         embed(
           '✅ THIẾT LẬP THÀNH CÔNG',
           `Đã cấu hình quyền hạn cho Discord Server này:\n\n` +
-          `• **Admin Role:** <@&${adminRole.id}>\n` +
           `• **User Role:** <@&${userRole.id}>\n` +
-          `• **Super Admin:** ${adminUser ? `<@${adminUser.id}>` : (services.config.adminUserId ? `<@${services.config.adminUserId}>` : 'Theo biến ADMIN_DISCORD_USER_ID / Admin Role')}`,
+          (adminRole?.id ? `• **Admin Role (chỉ lưu tham khảo, KHÔNG cấp quyền Admin):** <@&${adminRole.id}>\n` : '') +
+          `• **Admin duy nhất (Render ENV):** ${envAdminId ? `<@${envAdminId}> (\`${envAdminId}\`)` : '*(Chưa cấu hình ADMIN_DISCORD_USER_ID trong ENV Render)*'}\n\n` +
+          `🔒 *Quyền Admin trên Discord được khóa cứng theo ID trong biến môi trường Render — Role Admin Discord không được tính.*`,
           0x22c55e
         )
       ]
@@ -144,7 +146,7 @@ async function execute(interaction, services) {
   if (subcommand === 'password') {
     if (!checkSuperAdmin(interaction, services, allowedGuildId)) {
       return {
-        embeds: [embed('⛔ TỪ CHỐI TRUY CẬP', 'Chỉ Admin được gán biến môi trường hoặc có Admin Role đã thiết lập mới có quyền đổi mật khẩu quản trị viên.', 0xef4444)]
+        embeds: [embed('⛔ TỪ CHỐI TRUY CẬP', 'Chỉ tài khoản Discord Admin duy nhất được cấu hình trong biến môi trường Render (`ADMIN_DISCORD_USER_ID`) mới có quyền đổi mật khẩu quản trị viên.', 0xef4444)]
       };
     }
 

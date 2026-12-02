@@ -25,15 +25,18 @@ class AccessControl {
   setRoleIds(adminRoleId, userRoleId) {
     const admin = String(adminRoleId || '').trim();
     const user = String(userRoleId || '').trim();
-    if (!SNOWFLAKE.test(admin) || !SNOWFLAKE.test(user) || admin === user) {
-      throw new Error('Admin and User role IDs must be valid, different Discord role IDs.');
+    if (!SNOWFLAKE.test(user)) {
+      throw new Error('User role ID must be a valid Discord role ID.');
+    }
+    if (admin && (!SNOWFLAKE.test(admin) || admin === user)) {
+      throw new Error('Admin role ID must be a valid Discord role ID different from User role ID.');
     }
     this.adminRoleId = admin;
     this.userRoleId = user;
   }
 
   isConfigured() {
-    return SNOWFLAKE.test(this.adminRoleId) && SNOWFLAKE.test(this.userRoleId) && this.adminRoleId !== this.userRoleId;
+    return SNOWFLAKE.test(this.userRoleId) && (!this.adminRoleId || (SNOWFLAKE.test(this.adminRoleId) && this.adminRoleId !== this.userRoleId));
   }
 
   async memberFor(userId, opts = {}) {
@@ -48,19 +51,18 @@ class AccessControl {
       ''
     );
 
-    // 1. Designated admin user ID (configured via env or /admin setup)
+    // 1. Single designated Admin Discord User ID from Render environment only
     if (this.adminUserId && memberId && memberId === this.adminUserId) return 'admin';
 
     if (!this.isConfigured()) return null;
 
-    // 2. Role-based check (strictly via configured admin/user Discord roles; never guild ownership or raw permissions)
+    // 2. Role-based check strictly for customer/user Discord role (adminRoleId never grants admin)
     const roles = Array.isArray(member?.roles)
       ? member.roles.map(String)
       : member?.roles?.cache
         ? [...member.roles.cache.keys()].map(String)
         : (Array.isArray(member?._roles) ? member._roles.map(String) : []);
 
-    if (this.adminRoleId && roles.includes(this.adminRoleId)) return 'admin';
     if (this.userRoleId && roles.includes(this.userRoleId)) return 'user';
     return null;
   }

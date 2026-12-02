@@ -239,6 +239,30 @@ setInterval(() => {
   }
 }, 10 * 60 * 1000).unref();
 
+function getConfiguredAdminUserId(services) {
+  if (services?.config && services.config.adminUserId !== undefined) {
+    return String(services.config.adminUserId || '').trim();
+  }
+  return String(services?.accessControl?.adminUserId || '').trim();
+}
+
+function isEnvDiscordAdmin(interactionOrUserId, services) {
+  const userId = typeof interactionOrUserId === 'string'
+    ? String(interactionOrUserId || '').trim()
+    : String(interactionOrUserId?.user?.id || '').trim();
+  if (!userId) return false;
+  const configuredAdminId = getConfiguredAdminUserId(services);
+  return Boolean(configuredAdminId && userId === configuredAdminId);
+}
+
+function extractMemberRoleIds(member) {
+  if (!member) return [];
+  if (Array.isArray(member.roles)) return member.roles.map(String);
+  if (member.roles?.cache) return [...member.roles.cache.keys()].map(String);
+  if (Array.isArray(member._roles)) return member._roles.map(String);
+  return [];
+}
+
 // Resolve authenticated user & verify admin
 async function getEffectiveRoleIds(services, interaction = null) {
   if (interaction && typeof interaction === 'object' && resolvedRolesCache.has(interaction)) {
@@ -320,38 +344,34 @@ async function hasAuthorizedRole(interaction, services) {
   const userId = interaction?.user?.id;
   if (!userId) return false;
 
-  // 1. Configured Admin User ID
-  if (services?.config?.adminUserId && services.config.adminUserId === userId) return true;
-  if (services?.accessControl?.adminUserId && services.accessControl.adminUserId === userId) return true;
+  // 1. Single designated Admin Discord User ID from Render ENV
+  if (isEnvDiscordAdmin(interaction, services)) return true;
 
-  // Enforce allowed guild fail-closed before checking setup roles (never guild ownership or raw permissions)
+  // Enforce allowed guild fail-closed before checking setup user role (never adminRoleId, guild ownership, or raw permissions)
   const allowedGuildId = await resolveAllowedGuildId(services, interaction);
   if (!allowedGuildId || interaction.guildId !== allowedGuildId) {
     return false;
   }
 
-  // 2. Resolve configured role IDs
-  const { adminRoleId, userRoleId } = await getEffectiveRoleIds(services, interaction);
+  // 2. Resolve configured customer userRoleId
+  const { userRoleId } = await getEffectiveRoleIds(services, interaction);
 
-  // If neither role is configured yet inside the allowed guild, allow interactions (initial unconfigured setup state)
-  if (!adminRoleId && !userRoleId) return true;
+  // If userRoleId is not configured yet inside the allowed guild, allow initial setup interaction
+  if (!userRoleId) return true;
 
-  // 3. Check member roles
+  // 3. Check member roles (strictly userRoleId — adminRoleId grants zero authorization)
   let member = interaction?.member;
-  if (!member?.roles?.cache && !Array.isArray(member?.roles) && interaction.guild?.members?.fetch) {
+  if (!member?.roles?.cache && !Array.isArray(member?.roles) && !Array.isArray(member?._roles) && interaction.guild?.members?.fetch) {
     member = await interaction.guild.members.fetch(userId).catch(() => null);
   }
-  const memberRoles = Array.isArray(member?.roles)
-    ? member.roles.map(String)
-    : member?.roles?.cache ? [...member.roles.cache.keys()].map(String) : [];
+  const memberRoles = extractMemberRoleIds(member);
 
-  if (adminRoleId && memberRoles.includes(String(adminRoleId))) return true;
   if (userRoleId && memberRoles.includes(String(userRoleId))) return true;
 
   return false;
 }
 
-// Resolve authenticated user & verify admin
+// Resolve authenticated user & verify admin (ENV-only Discord Admin)
 async function resolveLinkedUser(interaction, services) {
   if (!interaction?.guildId) return null;
   const discordUserId = interaction.user?.id;
@@ -361,49 +381,35 @@ async function resolveLinkedUser(interaction, services) {
     return resolvedUserCache.get(interaction);
   }
 
-  const allowedGuildId = await resolveAllowedGuildId(services, interaction);
-  const isAllowedGuild = Boolean(allowedGuildId && interaction.guildId === allowedGuildId);
-  const { adminRoleId: effectiveAdminRoleId } = await getEffectiveRoleIds(services, interaction);
-
-  // 1. Strictly recognize admin ONLY via configured Admin Discord User ID or configured Admin Role in allowed guild
-  const configuredAdminUserId = String(services?.config?.adminUserId || services?.accessControl?.adminUserId || '').trim();
-  const isConfiguredAdmin = Boolean(
-    (services?.config?.adminUserId && services.config.adminUserId === discordUserId) ||
-    (services?.accessControl?.adminUserId && services.accessControl.adminUserId === discordUserId)
-  );
-  const memberRoles = Array.isArray(interaction?.member?.roles)
-    ? interaction.member.roles.map(String)
-    : interaction?.member?.roles?.cache
-      ? [...interaction.member.roles.cache.keys()].map(String)
-      : (Array.isArray(interaction?.member?._roles) ? interaction.member._roles.map(String) : []);
-  const hasAdminRole = Boolean(isAllowedGuild && (
-    services?.accessControl?.roleFor?.(interaction.member, interaction) === 'admin' ||
-    (effectiveAdminRoleId && memberRoles.includes(String(effectiveAdminRoleId)))
-  ));
-  const qualifiesAsDiscordAdmin = isConfiguredAdmin || hasAdminRole;
-  const hasDiscordAdminConfig = Boolean(configuredAdminUserId || effectiveAdminRoleId);
+  // 1. Strictly recognize admin ONLY via configured Render ENV Admin Discord User ID (never adminRoleId, guild owner, or DB role)
+  const isConfiguredAdmin = isEnvDiscordAdmin(interaction, services);
 
   // 2. Check if user is linked to a Web Manager account
   const linked = await services?.accessStore?.getUserByDiscordId?.(discordUserId);
+  const adminUname = String(services?.config?.adminUsername || 'admin').trim().toLowerCase();
   let resolved = null;
-  if (linked) {
-    if (String(linked.status || '').toLowerCase() === 'disabled') {
-      resolved = null;
-    } else if (linked.role === 'admin' && hasDiscordAdminConfig && !qualifiesAsDiscordAdmin) {
+  if (isConfiguredAdmin) {
+    if (linked && String(linked.status || '').toLowerCase() !== 'disabled') {
+      resolved = String(linked.role || '').toLowerCase() === 'admin'
+        ? linked
+        : { ...linked, role: 'admin', isPermanent: true };
+    } else {
+      resolved = {
+        userId: 'admin',
+        username: 'Enterprise Admin',
+        role: 'admin',
+        assignedBotIds: null,
+        isPermanent: true
+      };
+    }
+  } else if (linked && String(linked.status || '').toLowerCase() !== 'disabled') {
+    const linkedRole = String(linked.role || '').toLowerCase();
+    const linkedUsername = String(linked.username || '').trim().toLowerCase();
+    if (linkedRole === 'admin' || linkedUsername === adminUname) {
       resolved = null;
     } else {
-      resolved = qualifiesAsDiscordAdmin && linked.role !== 'admin'
-        ? { ...linked, role: 'admin', isPermanent: true }
-        : linked;
+      resolved = linkedRole && linkedRole !== 'user' ? { ...linked, role: 'user' } : linked;
     }
-  } else if (qualifiesAsDiscordAdmin) {
-    resolved = {
-      userId: 'admin',
-      username: 'Enterprise Admin',
-      role: 'admin',
-      assignedBotIds: null,
-      isPermanent: true
-    };
   }
 
   resolvedUserCache.set(interaction, resolved);
@@ -452,31 +458,14 @@ function isUserAccountEntitled(user, services, maintenance = null) {
 
 async function syncDiscordMemberRolesForUser(interaction, user, services, maintenance = null) {
   if (!interaction?.guild || !user || !services) return '';
-  const { adminRoleId, userRoleId } = await getEffectiveRoleIds(services, interaction);
-  if (!adminRoleId && !userRoleId) return '';
+  const { userRoleId } = await getEffectiveRoleIds(services, interaction);
 
   const effectiveMaintenance = maintenance || await resolveInteractionMaintenance(services, interaction).catch(() => null);
-
-  const memberRoles = Array.isArray(interaction?.member?.roles)
-    ? interaction.member.roles.map(String)
-    : interaction?.member?.roles?.cache
-      ? [...interaction.member.roles.cache.keys()].map(String)
-      : (Array.isArray(interaction?.member?._roles) ? interaction.member._roles.map(String) : []);
+  const memberRoles = extractMemberRoleIds(interaction?.member);
 
   const isAdmin = String(user.role || '').toLowerCase() === 'admin';
   if (isAdmin) {
-    const configuredAdminUserId = String(services?.config?.adminUserId || services?.accessControl?.adminUserId || '').trim();
-    const isCfgAdmin = Boolean(configuredAdminUserId && configuredAdminUserId === String(interaction.user?.id || ''));
-    if (adminRoleId && (!configuredAdminUserId || isCfgAdmin) && !memberRoles.includes(String(adminRoleId))) {
-      const added = await addMemberRole(interaction, adminRoleId);
-      if (userRoleId && !memberRoles.includes(String(userRoleId))) {
-        await addMemberRole(interaction, userRoleId).catch(() => null);
-      }
-      if (added) return `• **Role Discord:** <@&${adminRoleId}> *(Đã tự động đồng bộ lại)*`;
-    }
-    return adminRoleId && memberRoles.includes(String(adminRoleId))
-      ? `• **Role Discord:** <@&${adminRoleId}>`
-      : '';
+    return '';
   }
 
   if (!userRoleId) return '';
@@ -505,9 +494,20 @@ async function resolveActiveDiscordAccountLink(discordUserId, services) {
   const uid = String(discordUserId || '').trim();
   if (!uid || !services?.accessStore) return null;
 
+  const isCfgAdmin = isEnvDiscordAdmin(uid, services);
+  const adminUname = String(services?.config?.adminUsername || 'admin').trim().toLowerCase();
+
   if (typeof services.accessStore.getUserByDiscordId === 'function') {
     const linkedUser = await services.accessStore.getUserByDiscordId(uid, { bypassCache: true });
     if (linkedUser && linkedUser.username) {
+      const isAdminLink = String(linkedUser.role || '').toLowerCase() === 'admin'
+        || String(linkedUser.username).trim().toLowerCase() === adminUname;
+      if (isAdminLink && !isCfgAdmin) {
+        if (typeof services.accessStore.unlinkDiscord === 'function') {
+          await services.accessStore.unlinkDiscord(uid).catch(() => null);
+        }
+        return null;
+      }
       return linkedUser;
     }
   }
@@ -516,11 +516,17 @@ async function resolveActiveDiscordAccountLink(discordUserId, services) {
     const rawLink = await services.accessStore.getDiscordLink(uid);
     if (rawLink && rawLink.username) {
       const uname = String(rawLink.username).trim();
-      if (uname.toLowerCase() === 'admin') {
+      if (uname.toLowerCase() === 'admin' || uname.toLowerCase() === adminUname) {
+        if (!isCfgAdmin) {
+          if (typeof services.accessStore.unlinkDiscord === 'function') {
+            await services.accessStore.unlinkDiscord(uid).catch(() => null);
+          }
+          return null;
+        }
         return {
           id: 'admin',
           userId: 'admin',
-          username: 'admin',
+          username: uname,
           role: 'admin',
           status: 'active',
           isPermanent: true,
@@ -529,7 +535,15 @@ async function resolveActiveDiscordAccountLink(discordUserId, services) {
       }
       if (typeof services.accessStore.getUser === 'function') {
         const user = await services.accessStore.getUser(uname, { bypassCache: true });
-        if (user) return user;
+        if (user) {
+          if (String(user.role || '').toLowerCase() === 'admin' && !isCfgAdmin) {
+            if (typeof services.accessStore.unlinkDiscord === 'function') {
+              await services.accessStore.unlinkDiscord(uid).catch(() => null);
+            }
+            return null;
+          }
+          return user;
+        }
         // Orphaned link row whose Web user was deleted -> clean up automatically so /login is not blocked
         if (typeof services.accessStore.unlinkDiscord === 'function') {
           await services.accessStore.unlinkDiscord(uid).catch(() => null);
@@ -773,9 +787,26 @@ async function handlePanelInteraction(interaction, services) {
       });
     }
 
-    // 1. Check Admin Login
-    const adminUsername = String(services.config.adminUsername || 'admin').trim();
+    // 1. Check Admin Login (Strictly single Discord Admin ID from Render ENV)
+    const adminUsername = String(services.config?.adminUsername || 'admin').trim();
     if (cleanUsername.toLowerCase() === adminUsername.toLowerCase()) {
+      if (!isEnvDiscordAdmin(interaction, services)) {
+        await services.accessStore?.addAudit?.({
+          action: 'DISCORD_LOGIN_BLOCKED_NON_ENV_ADMIN',
+          actorId: discordUserId,
+          targetId: adminUsername.toLowerCase(),
+          details: { reason: 'discord_user_not_env_admin', guildId: interaction.guildId }
+        }).catch(() => null);
+        return safeReply(interaction, {
+          embeds: [
+            embed(
+              '⛔ TỪ CHỐI ĐĂNG NHẬP ADMIN',
+              'Chỉ tài khoản Discord Admin duy nhất được cấu hình trong biến môi trường (Render ENV `ADMIN_DISCORD_USER_ID`) mới được phép liên kết hoặc sử dụng quyền Admin trên Discord.',
+              0xef4444
+            )
+          ]
+        });
+      }
       let storedAdminPass = services.registry?.getAdminPassword?.() || '';
       if (typeof services?.accessStore?.getSetting === 'function') {
         try {
@@ -816,15 +847,7 @@ async function handlePanelInteraction(interaction, services) {
           details: { role: 'admin', guildId: interaction.guildId }
         }).catch(() => null);
 
-        const { adminRoleId, userRoleId } = await getEffectiveRoleIds(services);
-        let roleInfo = '';
-        if (adminRoleId) {
-          const added = await addMemberRole(interaction, adminRoleId);
-          if (userRoleId) await addMemberRole(interaction, userRoleId).catch(() => null);
-          roleInfo = added
-            ? `\n• **Role Discord:** <@&${adminRoleId}> (Đã cấp)`
-            : `\n• **Role Discord:** <@&${adminRoleId}> *(Bot chưa đủ quyền gán role)*`;
-        }
+        const roleInfo = `\n• **Xác thực Admin:** Render ENV ID (\`${discordUserId}\`)`;
 
         const publicBaseUrl = resolvePublicBaseUrl(services);
         const adminQuickRow = new ActionRowBuilder().addComponents(
@@ -913,6 +936,24 @@ async function handlePanelInteraction(interaction, services) {
       });
     }
 
+    if (String(user.role || '').toLowerCase() === 'admin' && !isEnvDiscordAdmin(interaction, services)) {
+      await services.accessStore?.addAudit?.({
+        action: 'DISCORD_LOGIN_BLOCKED_NON_ENV_ADMIN',
+        actorId: discordUserId,
+        targetId: user.id || user.userId || cleanUsername.toLowerCase(),
+        details: { reason: 'discord_user_not_env_admin', guildId: interaction.guildId }
+      }).catch(() => null);
+      return safeReply(interaction, {
+        embeds: [
+          embed(
+            '⛔ TỪ CHỐI ĐĂNG NHẬP ADMIN',
+            'Chỉ tài khoản Discord Admin duy nhất được cấu hình trong biến môi trường (Render ENV `ADMIN_DISCORD_USER_ID`) mới được phép liên kết tài khoản Admin trên Discord.',
+            0xef4444
+          )
+        ]
+      });
+    }
+
     // Auto-migrate legacy scrypt$/plaintext user password to reversible AES-256-GCM
     const rawCredential = String(user._rawEncryptedPassword || user.password || '');
     if (encKey && rawCredential && !isStoredCredentialCiphertext(rawCredential) && typeof services.accessStore?.setAccess === 'function') {
@@ -955,8 +996,8 @@ async function handlePanelInteraction(interaction, services) {
     const normalizedUser = { ...user, expiresAt: user.expiresAt || user.expiresAtRental || null };
     const isUserEntitled = isUserAccountEntitled(normalizedUser, services, loginMaint);
 
-    const { adminRoleId, userRoleId } = await getEffectiveRoleIds(services);
-    const targetRoleId = user.role === 'admin' ? (adminRoleId || userRoleId) : userRoleId;
+    const { userRoleId } = await getEffectiveRoleIds(services);
+    const targetRoleId = userRoleId;
     let roleInfo = '';
     if (targetRoleId && isUserEntitled) {
       const added = await addMemberRole(interaction, targetRoleId);
@@ -1028,7 +1069,7 @@ async function handlePanelInteraction(interaction, services) {
     const { isSuperAdmin } = require('./interaction-handler');
     if (!isSuperAdmin(interaction, services, effectiveGuildId)) {
       return safeReply(interaction, {
-        embeds: [embed('⛔ TỪ CHỐI TRUY CẬP', 'Chỉ Admin được gán biến môi trường hoặc có Admin Role đã thiết lập mới có quyền đổi mật khẩu quản trị viên.', 0xef4444)]
+        embeds: [embed('⛔ TỪ CHỐI TRUY CẬP', 'Chỉ tài khoản Discord Admin duy nhất được cấu hình trong biến môi trường Render (`ADMIN_DISCORD_USER_ID`) mới có quyền đổi mật khẩu quản trị viên.', 0xef4444)]
       });
     }
 
@@ -1670,9 +1711,9 @@ async function handlePanelInteraction(interaction, services) {
 
   // 6. Admin Panel Interactions
   if (customId.startsWith('admin:')) {
-    if (user.role !== 'admin') {
+    if (user.role !== 'admin' || !isEnvDiscordAdmin(interaction, services)) {
       return safeUpdate(interaction, {
-        embeds: [embed('⛔ TỪ CHỐI QUYỀN HẠN', 'Hành động này chỉ dành cho Quản trị viên.', 0xef4444)]
+        embeds: [embed('⛔ TỪ CHỐI QUYỀN HẠN', 'Hành động này chỉ dành cho Admin Discord được cấu hình trong ENV Render.', 0xef4444)]
       });
     }
 
@@ -1720,9 +1761,9 @@ async function handlePanelInteraction(interaction, services) {
 
   // 7. Wispbyte Panel Interactions
   if (customId.startsWith('wispbyte:')) {
-    if (user.role !== 'admin') {
+    if (user.role !== 'admin' || !isEnvDiscordAdmin(interaction, services)) {
       return safeUpdate(interaction, {
-        embeds: [embed('⛔ TỪ CHỐI QUYỀN HẠN', 'Hành động này chỉ dành cho Quản trị viên.', 0xef4444)]
+        embeds: [embed('⛔ TỪ CHỐI QUYỀN HẠN', 'Hành động này chỉ dành cho Admin Discord được cấu hình trong ENV Render.', 0xef4444)]
       });
     }
 

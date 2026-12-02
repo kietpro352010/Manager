@@ -702,6 +702,19 @@ async function resolveLoggedInPointsUser(discordUserId, services) {
   const linked = await services.accessStore.getUserByDiscordId(dId);
   if (!linked) return null;
   if (String(linked.status || 'active').toLowerCase() === 'disabled') return null;
+  const adminUname = String(services?.config?.adminUsername || 'admin').trim().toLowerCase();
+  const isAdminAccount = String(linked.role || '').toLowerCase() === 'admin'
+    || String(linked.username || '').trim().toLowerCase() === adminUname;
+  if (isAdminAccount) {
+    const envAdminId = String(
+      services?.config?.adminUserId !== undefined
+        ? services.config.adminUserId
+        : (services?.accessControl?.adminUserId || '')
+    ).trim();
+    if (!envAdminId || dId !== envAdminId) {
+      return null;
+    }
+  }
   return linked;
 }
 
